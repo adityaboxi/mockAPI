@@ -14,8 +14,9 @@ RUN npm install
 # Copy the rest of the app source
 COPY app/ ./
 
-# Copy .env from the build context (client/.env)
+# Copy .env from the build context (client/.env) and override any .env.production
 COPY .env ./
+COPY .env ./.env.production
 
 RUN npm run build
 
