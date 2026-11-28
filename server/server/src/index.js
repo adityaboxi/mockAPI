@@ -17,7 +17,8 @@ const yaml = require('js-yaml');
 
 const connectDB = require('./config/db');
 const { connectRedis } = require('./config/redis');
-const { authenticateToken, requireAuth } = require('./middleware/auth');
+const { authenticateToken, requireAuth, requireRegisteredUser } = require('./middleware/auth');
+const { sweepStaleGuestAccounts } = require('./services/guestCleanupService');
 const SystemEventLog = require('./models/SystemEventLog');
 
 // ---------- MODELS ----------
@@ -282,6 +283,7 @@ const startServer = async () => {
   }));
 
   app.use(express.json());
+  app.use(express.text({ type: ['text/*', 'application/json'] }));
   app.use(cookieParser());
   app.use((req, res, next) => { req.io = io; next(); });
 
@@ -366,6 +368,9 @@ const startServer = async () => {
   const verifyForgotOtp = require('./controllers/verify_forgot_otp');
   const resetPassword = require('./controllers/reset_password');
   const changePassword = require('./controllers/changePassword');
+  const cleanup_guest_session = require('./controllers/cleanup_guest_session');
+  const subscriptionCtrl = require('./controllers/subscription');
+  const SubscriptionTransaction = require('./models/SubscriptionTransaction');
 
   // ================================================================
   // ROUTES
@@ -382,23 +387,33 @@ const startServer = async () => {
   app.post('/api/otp-verify', otp_verify);
   app.get('/api/sync-auth', sync_auth);
   app.post('/api/guest-session', guest_session);
+  app.post('/api/guest-session/cleanup', cleanup_guest_session);
+  app.delete('/api/guest-session', cleanup_guest_session);
 
-  app.post('/api/subscribe', authenticateToken, requireAuth, subscribe);
-  app.post('/api/unsubscribe', authenticateToken, requireAuth, unsubscribe);
+  // ── NEW: Unified subscription routes ──────────────────────────────
+  app.get('/api/subscription/plans', subscriptionCtrl.plans);
+  app.get('/api/subscription/status', authenticateToken, subscriptionCtrl.requireSubscriptionUser, subscriptionCtrl.status);
+  app.get('/api/subscription/history', authenticateToken, subscriptionCtrl.requireSubscriptionUser, subscriptionCtrl.history);
+  app.post('/api/subscription/checkout', authenticateToken, subscriptionCtrl.requireSubscriptionUser, subscriptionCtrl.checkout);
+  app.post('/api/subscription/cancel', authenticateToken, subscriptionCtrl.requireSubscriptionUser, subscriptionCtrl.cancel);
+
+  // Legacy compat routes — now backed by subscriptionService
+  app.post('/api/subscribe', authenticateToken, requireRegisteredUser, subscribe);
+  app.post('/api/unsubscribe', authenticateToken, requireRegisteredUser, unsubscribe);
 
   app.post('/api/create-project', authenticateToken, requireAuth, create_project);
-  app.post('/api/join-project', authenticateToken, requireAuth, join_project);
+  app.post('/api/join-project', authenticateToken, requireRegisteredUser, join_project);
   app.get('/api/projects', authenticateToken, projects);
   app.patch('/api/projects/:projectId/status', authenticateToken, requireAuth, updateProjectStatus);
   app.post('/api/verify-project', authenticateToken, verify_project);
-  app.post('/api/reset-invitation-code', authenticateToken, requireAuth, reset_invitation_code);
-  app.post('/api/verify-invitationcode-otp', authenticateToken, requireAuth, verify_invitationcode_otp);
+  app.post('/api/reset-invitation-code', authenticateToken, requireRegisteredUser, reset_invitation_code);
+  app.post('/api/verify-invitationcode-otp', authenticateToken, requireRegisteredUser, verify_invitationcode_otp);
   app.delete('/api/deleteproject', authenticateToken, requireAuth, delete_project);
 
   app.get('/api/requests/received', authenticateToken, get_received_requests);
   app.get('/api/requests/sent', authenticateToken, get_sent_requests);
-  app.post('/api/requests/accept/:requestId', authenticateToken, requireAuth, approve_project_request);
-  app.delete('/api/requests/revoke/:requestId', authenticateToken, requireAuth, revoke_request);
+  app.post('/api/requests/accept/:requestId', authenticateToken, requireRegisteredUser, approve_project_request);
+  app.delete('/api/requests/revoke/:requestId', authenticateToken, requireRegisteredUser, revoke_request);
 
   app.get('/api/user-apis', authenticateToken, get_user_apis);
   app.post('/api/update-api', authenticateToken, requireAuth, update_api);
@@ -416,9 +431,9 @@ const startServer = async () => {
   app.post('/api/forgot-password', forgotPassword);
   app.post('/api/verify-forgot-otp', verifyForgotOtp);
   app.post('/api/reset-password', resetPassword);
-  app.post('/api/unsubscribeproject', authenticateToken, unsubscribeProject);
-  app.post('/api/subscribeproject', authenticateToken, subscribeRouter);
-  app.post('/api/change-password', authenticateToken, changePassword);
+  app.post('/api/unsubscribeproject', authenticateToken, requireRegisteredUser, unsubscribeProject);
+  app.post('/api/subscribeproject', authenticateToken, requireRegisteredUser, subscribeRouter);
+  app.post('/api/change-password', authenticateToken, requireRegisteredUser, changePassword);
 
   app.get('/', (req, res) => {
     res.json({ status: 'ok', message: 'Server is running' });
@@ -820,6 +835,12 @@ const startServer = async () => {
     io.emit('heartbeat', { timestamp: Date.now() });
   }, HEARTBEAT_INTERVAL);
   console.log(`[Socket] Heartbeat interval set to ${HEARTBEAT_INTERVAL}ms`);
+
+  // Background sweep for abandoned guest accounts
+  const GUEST_SWEEP_INTERVAL = 15 * 60 * 1000; // 15 minutes
+  setInterval(sweepStaleGuestAccounts, GUEST_SWEEP_INTERVAL);
+  sweepStaleGuestAccounts().catch(e => console.warn('[guestCleanup] Initial sweep error:', e.message));
+  console.log('[Server] ✅ Background guest cleanup scheduled');
 
   const LOG_POLLING_INTERVAL = parseInt(process.env.LOG_POLLING_INTERVAL, 10) || 30000;
   dataPollingInterval = setInterval(async () => {

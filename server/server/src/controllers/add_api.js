@@ -4,6 +4,8 @@ require('../opentelemetry/universal-logger');
 const Project = require('../models/Project');
 const ProjectApiHistory = require('../models/ProjectApiHistory');
 const SystemEventLog = require('../models/SystemEventLog');
+const User = require('../models/User');
+const { getPlanLimits } = require('../services/subscriptionService');
 const { storeMockDefinition } = require('../utils/redisMock');
 const { addMockSyncJob } = require('../queues/mockSyncQueue');
 const { redisClient } = require('../config/redis');
@@ -111,14 +113,17 @@ async function add_api(req, res) {
       project.members.push(username);
     }
 
-    const maxApis = project.issubdcribe ? 30 : 5;
+    // Determine API limit from owner's plan (guest: 5, free: 10, pro: 30)
+    const owner = await User.findOne({ username: project.username }).select('role subscribe').lean();
+    const limits = getPlanLimits(owner || (project.issubdcribe ? { subscribe: true } : { role: 'free' }));
+    const maxApis = project.issubdcribe ? Math.max(limits.maxApis, 30) : limits.maxApis;
     const currentNoofApis = project.noofApis || 0;
     if (currentNoofApis >= maxApis) {
       return res.status(403).json({
-        error: `API limit reached. ${
-          project.issubdcribe
-            ? 'Subscribed projects can have up to 30 APIs.'
-            : 'Unsubscribed projects can have up to 5 APIs. Please subscribe to increase the limit.'
+        error: `API limit reached (${currentNoofApis}/${maxApis} for ${limits.label} plan). ${
+          limits.label === 'Pro Developer'
+            ? 'Maximum APIs reached for this workspace.'
+            : 'Upgrade to Pro to add up to 30 APIs per workspace.'
         }`,
       });
     }

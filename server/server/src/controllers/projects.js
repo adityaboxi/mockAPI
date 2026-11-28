@@ -8,11 +8,6 @@ const CACHE_TTL = 30; // 30 seconds cache for high throughput
 
 async function projects(req, res) {
   const username = req.user?.username;
-  const role = req.user?.role;
-
-  if (role === 'guest') {
-    return res.status(403).json({ error: 'Guest users cannot view projects' });
-  }
 
   if (!username || typeof username !== 'string') {
     return res.status(400).json({ error: 'Valid username is required' });

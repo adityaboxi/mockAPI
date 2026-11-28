@@ -9,6 +9,7 @@ import MainContent from "../components/MainContent";
 import ApiHistory from "../components/ApiHistory";
 import ApiLog from "../components/ApiLog";
 import Footer from "../components/Footer";
+import PlanBadge from "../components/PlanBadge";
 
 function Home() {
   const { theme, toggleTheme } = useTheme();
@@ -88,8 +89,8 @@ function Home() {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true }));
   }, []);
 
-  const displayName = user?.username || "Guest";
   const userRole = user?.role || "guest";
+  const displayName = userRole === "guest" ? "Guest" : (user?.username || "Guest");
   const isPro = user?.subscribe === true;
 
   // ─── Theme-aware design tokens ────────────────────────────────
@@ -123,6 +124,17 @@ function Home() {
               MockAPI
             </span>
           </div>
+
+          {/* Dashboard */}
+          <button
+            type="button"
+            onClick={() => navigate('/dashboard')}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all ${pillBg} ${mutedText} ${hoverText}`}
+            aria-label="Open Telemetry Dashboard"
+            title="Telemetry Dashboard"
+          >
+            <span>📊 Dashboard</span>
+          </button>
 
           <div className={`w-px h-4 ${isWhiteTheme ? "bg-slate-200" : "bg-zinc-800"}`} />
 
@@ -246,6 +258,17 @@ function Home() {
             </svg>
           </button>
 
+          {/* Dashboard */}
+          <button
+            type="button"
+            onClick={() => navigate('/dashboard')}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all ${pillBg} ${mutedText} ${hoverText}`}
+            aria-label="Open Telemetry Dashboard"
+            title="Telemetry Dashboard"
+          >
+            <span>📊 Dashboard</span>
+          </button>
+
           <div className={`w-px h-4 ${isWhiteTheme ? "bg-slate-200" : "bg-zinc-800"}`} />
 
           {/* User Account / Auth Status */}
@@ -258,11 +281,7 @@ function Home() {
             <span className={`font-semibold text-[11px] truncate max-w-[90px] ${isWhiteTheme ? "text-slate-700" : "text-zinc-200"}`}>
               {displayName}
             </span>
-            {isPro && (
-              <span className="px-1.5 py-0.2 rounded text-[9px] font-extrabold bg-gradient-to-r from-amber-500 to-orange-500 text-black">
-                PRO
-              </span>
-            )}
+            <PlanBadge />
           </button>
 
           {userRole === "guest" ? (

@@ -2,6 +2,8 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useToast } from "../../context/ToastContext";
 import { useAuth } from "../../context/AuthContext";
+import { useProject } from "../../context/ProjectContext";
+import { useSubscription } from "../../context/SubscriptionContext";
 import { apiClient } from "../../services/apiClient";
 
 const ProjectCreateInput = React.memo(({ user, onProjectCreated, isWhiteTheme }) => {
@@ -11,6 +13,8 @@ const ProjectCreateInput = React.memo(({ user, onProjectCreated, isWhiteTheme })
   const [copySuccess, setCopySuccess] = useState(false);
   const { showSuccess, showError, showWarning } = useToast();
   const { user: authUser } = useAuth();
+  const { projects } = useProject();
+  const { openSubscribeModal } = useSubscription();
   const copyTimeoutRef = useRef(null);
 
   useEffect(() => {
@@ -21,8 +25,17 @@ const ProjectCreateInput = React.memo(({ user, onProjectCreated, isWhiteTheme })
 
   const handleCreateProject = useCallback(async () => {
     const currentUser = user || authUser;
-    if (!currentUser || currentUser.role === "guest") {
-      showWarning("Please sign in to an account to create workspaces.");
+    if (!currentUser) {
+      showWarning("Please sign in or start a guest session to create workspaces.");
+      return;
+    }
+    if (currentUser.role === "guest" && projects && projects.length >= 1) {
+      showWarning("Guest accounts can create only 1 workspace. Sign up to create more!");
+      return;
+    }
+    if (currentUser.role !== "guest" && !currentUser.subscribe && projects && projects.length >= 2) {
+      showWarning("Free plan is limited to 2 workspaces. Upgrade to Pro for up to 5 workspaces!");
+      openSubscribeModal("plans");
       return;
     }
     const projectName = newProjectNameInput.trim();
@@ -47,7 +60,7 @@ const ProjectCreateInput = React.memo(({ user, onProjectCreated, isWhiteTheme })
     } finally {
       setIsCreating(false);
     }
-  }, [user, authUser, newProjectNameInput, onProjectCreated, showSuccess, showError, showWarning]);
+  }, [user, authUser, projects, newProjectNameInput, onProjectCreated, openSubscribeModal, showSuccess, showError, showWarning]);
 
   const copyInvitationCode = useCallback(async () => {
     if (!globalInvitationCode) return;

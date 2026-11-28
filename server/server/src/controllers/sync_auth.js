@@ -14,6 +14,9 @@ async function sync_auth(req, res) {
   if (!token && req.headers?.['x-auth-token']) {
     token = req.headers['x-auth-token'];
   }
+  if (!token) {
+    token = req.cookies?.guest_token || req.headers?.['x-guest-token'];
+  }
 
   if (!token) {
     return res.status(401).json({ user: null });

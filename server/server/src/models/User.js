@@ -34,9 +34,21 @@ const userSchema = new mongoose.Schema(
       enum: ['user', 'guest', 'admin', 'team_lead'],
       default: 'user',
     },
+    isGuest: {
+      type: Boolean,
+      default: false,
+    },
     subscribe: {
       type: Boolean,
       default: false,
+    },
+    subscriptionUpdatedAt: {
+      type: Date,
+      default: null,
+    },
+    subscriptionTxId: {
+      type: String,
+      default: null,
     },
     latency: {
       type: Number,

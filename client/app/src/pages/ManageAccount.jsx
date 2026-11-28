@@ -2,14 +2,17 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
+import { useSubscription } from "../context/SubscriptionContext";
 import { useToast } from "../context/ToastContext";
 import { useNavigate } from "react-router-dom";
 import { useSocket } from "../context/SocketContext";
 import { apiClient } from "../services/apiClient";
+import PlanBadge from "../components/PlanBadge";
 
 function ManageAccount() {
   const { theme } = useTheme();
-  const { user, subscribeUser, unsubscribeUser } = useAuth();
+  const { user } = useAuth();
+  const { openSubscribeModal } = useSubscription();
   const socket = useSocket();
   const navigate = useNavigate();
   const { showSuccess, showError, showWarning } = useToast();
@@ -304,43 +307,28 @@ function ManageAccount() {
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2.5">
               <span className="text-xs font-bold uppercase tracking-wider text-blue-500">Plan Tier</span>
-              {user?.subscribe ? (
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Pro Active ($0 / Simulated)
-                </span>
-              ) : (
-                <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${innerCardBg} ${textMuted} border ${borderColor}`}>
-                  Free Tier
-                </span>
-              )}
+              <PlanBadge />
             </div>
             <p className={`text-xs ${textMuted}`}>
               {user?.subscribe
                 ? "You have full access to 5 Workspaces, 30 Endpoints, 20 Versions, Unlimited AI Blueprints & High-Priority Mock Containers."
-                : "Free tier is limited to 2 Workspaces, 5 Endpoints, and 5 Versions. Upgrade to unlock the full developer suite."}
+                : "Free tier is limited to 2 Workspaces, 10 Endpoints, and 10 Versions. Upgrade to unlock the full developer suite."}
             </p>
           </div>
 
           <button
             type="button"
-            onClick={handleToggleSubscription}
-            disabled={isSubscribing}
+            onClick={() => openSubscribeModal(user?.subscribe ? "cancel_confirm" : "payment")}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-2 shrink-0 ${
               user?.subscribe
                 ? "bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700"
                 : "bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-blue-500/25"
-            } disabled:opacity-50 active:scale-95`}
+            } active:scale-95`}
           >
-            {isSubscribing ? (
-              <>
-                <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
-                <span>Processing...</span>
-              </>
-            ) : user?.subscribe ? (
-              <span>Downgrade to Free</span>
+            {user?.subscribe ? (
+              <span>Manage / Downgrade</span>
             ) : (
-              <span>✨ Upgrade to Pro (Simulated)</span>
+              <span>✨ Upgrade to Pro</span>
             )}
           </button>
         </div>

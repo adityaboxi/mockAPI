@@ -21,6 +21,7 @@ export const AuthProvider = ({ children }) => {
   const mountedRef = useRef(true);
 
   const GUEST_SESSION_URL = import.meta.env.VITE_API_URL_GUEST_SESSION || '/api/guest-session';
+  const GUEST_CLEANUP_URL = import.meta.env.VITE_API_URL_GUEST_SESSION ? `${import.meta.env.VITE_API_URL_GUEST_SESSION}/cleanup` : '/api/guest-session/cleanup';
   const SYNC_AUTH_URL = import.meta.env.VITE_API_URL_SYNCAUTH || '/api/sync-auth';
   const SUBSCRIBE_URL = import.meta.env.VITE_API_URL_SUBSCRIBE || '/api/subscribe';
   const UNSUBSCRIBE_URL = import.meta.env.VITE_API_URL_UNSUBSCRIBE || '/api/unsubscribe';
@@ -37,10 +38,11 @@ export const AuthProvider = ({ children }) => {
   // ─── Core: create guest session ───────────────────────────────────────────────
   const createGuestSession = useCallback(async () => {
     try {
-      await apiClient.post(GUEST_SESSION_URL);
+      const res = await apiClient.post(GUEST_SESSION_URL);
       if (mountedRef.current) {
         setIsGuest(true);
-        setUser({ username: "Guest", role: "guest", subscribe: false });
+        const guestUser = res?.user || { username: "Guest", role: "guest", subscribe: false };
+        setUser(guestUser);
       }
       return true;
     } catch (error) {
@@ -64,14 +66,15 @@ export const AuthProvider = ({ children }) => {
         const savedToken = typeof window !== 'undefined' ? localStorage.getItem("auth_token") : null;
         const data = await apiClient.get(SYNC_AUTH_URL);
         if (data.user && data.user.username) {
+          const isGuestUser = data.user.role === "guest" || data.user.isGuest === true;
           const userData = {
             ...data.user,
-            role: data.user.role || "user",
+            role: data.user.role || (isGuestUser ? "guest" : "user"),
             subscribe: data.user.subscribe === true,
           };
           if (mountedRef.current) {
             setUser(userData);
-            setIsGuest(false);
+            setIsGuest(isGuestUser);
           }
           return userData;
         }
@@ -118,17 +121,22 @@ export const AuthProvider = ({ children }) => {
     if (token) {
       localStorage.setItem("auth_token", token);
     }
+    const isGuestRole = userData.role === "guest" || userData.isGuest === true;
     setUser({
       ...userData,
-      role: userData.role || "user",
+      role: userData.role || (isGuestRole ? "guest" : "user"),
       subscribe: userData.subscribe === true,
     });
-    setIsGuest(false);
+    setIsGuest(isGuestRole);
   }, []);
 
   const logout = useCallback(async () => {
     try {
-      await apiClient.post(LOGOUT_URL);
+      if (user?.role === 'guest' && user?.username) {
+        await apiClient.post(GUEST_CLEANUP_URL, { username: user.username });
+      } else {
+        await apiClient.post(LOGOUT_URL);
+      }
     } catch {
       // silent fail – we still clear local state
     } finally {
@@ -140,7 +148,7 @@ export const AuthProvider = ({ children }) => {
       }
       await createGuestSession();
     }
-  }, [LOGOUT_URL, createGuestSession]);
+  }, [LOGOUT_URL, GUEST_CLEANUP_URL, createGuestSession, user]);
 
   // ─── Initial sync ──────────────────────────────────────────────────────────────
   const syncSession = useCallback(async () => {
@@ -151,13 +159,14 @@ export const AuthProvider = ({ children }) => {
       const savedToken = typeof window !== 'undefined' ? localStorage.getItem("auth_token") : null;
       const data = await apiClient.get(SYNC_AUTH_URL);
       if (data.user?.username) {
+        const isGuestUser = data.user.role === "guest" || data.user.isGuest === true;
         if (mountedRef.current) {
           setUser({
             ...data.user,
-            role: data.user.role || "user",
+            role: data.user.role || (isGuestUser ? "guest" : "user"),
             subscribe: data.user.subscribe === true,
           });
-          setIsGuest(false);
+          setIsGuest(isGuestUser);
           setIsLoading(false);
         }
         return;
@@ -176,6 +185,36 @@ export const AuthProvider = ({ children }) => {
       }
     }
   }, [SYNC_AUTH_URL, createGuestSession]);
+
+  // ─── Window session cleanup for guest on unload ──────────────────────────────
+  useEffect(() => {
+    const handleWindowUnload = () => {
+      if (user && user.role === "guest" && user.username) {
+        const payload = JSON.stringify({ username: user.username });
+        try {
+          if (navigator.sendBeacon) {
+            const blob = new Blob([payload], { type: "application/json" });
+            navigator.sendBeacon(GUEST_CLEANUP_URL, blob);
+          } else {
+            fetch(GUEST_CLEANUP_URL, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: payload,
+              keepalive: true,
+            });
+          }
+        } catch (_) {}
+      }
+    };
+
+    window.addEventListener("beforeunload", handleWindowUnload);
+    window.addEventListener("pagehide", handleWindowUnload);
+
+    return () => {
+      window.removeEventListener("beforeunload", handleWindowUnload);
+      window.removeEventListener("pagehide", handleWindowUnload);
+    };
+  }, [user, GUEST_CLEANUP_URL]);
 
   // ─── Global Events: Token Expired & Cross-Tab Sync ──────────────────────────
   useEffect(() => {

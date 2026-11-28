@@ -5,6 +5,7 @@ import { BrowserRouter } from 'react-router-dom';
 import './index.css';
 import App from './App.jsx';
 import { AuthProvider } from './context/AuthContext.jsx';
+import { SubscriptionProvider } from './context/SubscriptionContext.jsx';
 import { ProjectProvider } from './context/ProjectContext';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { ApiVersionProvider } from './context/ApiVersionContext';
@@ -105,15 +106,17 @@ function AppWrapper() {
     <ErrorBoundary>
       <ThemeProvider>
         <AuthProvider>
-          <ProjectProvider>
-            <ApiVersionProvider>
-              <SocketProvider>
-                <ToastProvider>
-                  <RootContainer />
-                </ToastProvider>
-              </SocketProvider>
-            </ApiVersionProvider>
-          </ProjectProvider>
+          <SubscriptionProvider>
+            <ProjectProvider>
+              <ApiVersionProvider>
+                <SocketProvider>
+                  <ToastProvider>
+                    <RootContainer />
+                  </ToastProvider>
+                </SocketProvider>
+              </ApiVersionProvider>
+            </ProjectProvider>
+          </SubscriptionProvider>
         </AuthProvider>
       </ThemeProvider>
     </ErrorBoundary>

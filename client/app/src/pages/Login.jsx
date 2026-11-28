@@ -70,8 +70,9 @@ function Login() {
     setIsLoading(true);
 
     try {
-      await apiClient.post("/api/guest-session");
-      login({ username: "Guest", role: "guest", subscribe: false });
+      const res = await apiClient.post("/api/guest-session");
+      const guestUser = res?.user || { username: "Guest", role: "guest", subscribe: false };
+      login(guestUser);
       showSuccess("Signed in as Guest");
       navigate("/");
     } catch (err) {

@@ -56,10 +56,15 @@ function ProjectItem({ project, isSelected, onClick, onStatusChange, onProjectUp
   }, [handleProjectClick]);
 
   // Memoize the status text and color class
-  const isActive = project.isActive !== false;
-  const statusText = isActive ? "Active" : "Inactive";
-  const statusDot = isActive ? "bg-emerald-400 shadow-xs shadow-emerald-400/50" : "bg-zinc-500";
-  const statusClass = isActive ? "text-emerald-400" : "text-zinc-500";
+  const isLocked = project.lockedByDowngrade === true;
+  const isActive = project.isActive !== false && !isLocked;
+  const statusText = isLocked ? "Locked (Upgrade)" : isActive ? "Active" : "Inactive";
+  const statusDot = isLocked
+    ? "bg-amber-400 shadow-xs shadow-amber-400/50"
+    : isActive
+    ? "bg-emerald-400 shadow-xs shadow-emerald-400/50"
+    : "bg-zinc-500";
+  const statusClass = isLocked ? "text-amber-400" : isActive ? "text-emerald-400" : "text-zinc-500";
 
   // ─── Theme-aware design tokens ─────────────────────────────────
   const baseClasses = `
@@ -86,8 +91,13 @@ function ProjectItem({ project, isSelected, onClick, onStatusChange, onProjectUp
       >
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs opacity-75 shrink-0" aria-hidden="true">📁</span>
-            <span className="font-semibold text-xs truncate tracking-wide">
+            <span className="text-xs opacity-75 shrink-0" aria-hidden="true">
+              {isLocked ? "🔒" : "📁"}
+            </span>
+            <span
+              className="font-semibold text-xs truncate tracking-wide"
+              title={isLocked ? "Locked — re-subscribe to Pro to reactivate" : project.projectname}
+            >
               {project.projectname}
             </span>
           </div>

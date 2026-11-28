@@ -20,7 +20,10 @@ const authenticateToken = (req, res, next) => {
   if (token) {
     try {
       const decoded = jwt.verify(token, secret);
-      req.user = { ...decoded, isGuest: false };
+      req.user = {
+        ...decoded,
+        isGuest: decoded.role === 'guest' || decoded.isGuest === true,
+      };
       return next();
     } catch {
       return res.status(403).json({ error: 'Invalid or expired token' });
@@ -32,7 +35,7 @@ const authenticateToken = (req, res, next) => {
   if (guestToken) {
     try {
       const decoded = jwt.verify(guestToken, secret);
-      req.user = { ...decoded, isGuest: true };
+      req.user = { ...decoded, isGuest: true, role: 'guest' };
       return next();
     } catch {
       return res.status(401).json({ error: 'Invalid guest session' });
@@ -43,10 +46,17 @@ const authenticateToken = (req, res, next) => {
 };
 
 const requireAuth = (req, res, next) => {
-  if (!req.user || req.user.isGuest) {
+  if (!req.user) {
     return res.status(401).json({ error: 'Authentication required' });
   }
   next();
 };
 
-module.exports = { authenticateToken, requireAuth };
+const requireRegisteredUser = (req, res, next) => {
+  if (!req.user || req.user.isGuest || req.user.role === 'guest') {
+    return res.status(403).json({ error: 'This feature is only available to registered users. Please sign up or log in.' });
+  }
+  next();
+};
+
+module.exports = { authenticateToken, requireAuth, requireRegisteredUser };

@@ -41,6 +41,10 @@ const projectSchema = new mongoose.Schema(
       default: true,
       index: true,
     },
+    lockedByDowngrade: {
+      type: Boolean,
+      default: false,
+    },
     issubdcribe: {
       type: Boolean,
       default: false,
@@ -62,10 +66,18 @@ const projectSchema = new mongoose.Schema(
   }
 );
 
-// Backward & Forward compatibility aliases for schema field typos
-projectSchema.alias('isSubscribed', 'issubdcribe');
-projectSchema.alias('numApis', 'noofApis');
-projectSchema.alias('numMembers', 'noofmemebers');
+// Backward & Forward compatibility virtuals for schema field typos
+projectSchema.virtual('isSubscribed')
+  .get(function () { return this.issubdcribe; })
+  .set(function (v) { this.issubdcribe = v; });
+
+projectSchema.virtual('numApis')
+  .get(function () { return this.noofApis; })
+  .set(function (v) { this.noofApis = v; });
+
+projectSchema.virtual('numMembers')
+  .get(function () { return this.noofmemebers; })
+  .set(function (v) { this.noofmemebers = v; });
 
 // High-Speed Multikey Compound Indexes
 projectSchema.index({ username: 1, isActive: 1 });

@@ -23,9 +23,12 @@ fi
 echo "🐳 Using Compose engine: $COMPOSE"
 
 # ─── Check deployment flags ───────────────────────────────────────
-if [ -z "$DEPLOY_SERVER" ] && [ -z "$DEPLOY_MOCK" ] && [ -z "$DEPLOY_CLIENT" ] && [ -z "$DEPLOY_DOMAIN" ] && [ -z "$DEPLOY_TELEMETRY" ]; then
-  echo "⚠️ No deployment flags set - skipping deployment."
-  exit 0
+if [ "$1" = "all" ] || [ "$1" = "--all" ] || ([ -z "$DEPLOY_SERVER" ] && [ -z "$DEPLOY_MOCK" ] && [ -z "$DEPLOY_CLIENT" ] && [ -z "$DEPLOY_DOMAIN" ] && [ -z "$DEPLOY_TELEMETRY" ]); then
+  DEPLOY_SERVER=true
+  DEPLOY_MOCK=true
+  DEPLOY_CLIENT=true
+  DEPLOY_TELEMETRY=true
+  echo "🚀 No specific flags passed – defaulting to full stack deployment (SERVER, MOCK, CLIENT, TELEMETRY)..."
 fi
 
 # ─── Ensure shared Docker networks exist ──────────────────────────
@@ -173,6 +176,7 @@ fi
 if [ "$DEPLOY_SERVER" = "true" ]; then
   echo "🔄 Updating server stack (zero-downtime rolling update)..."
   (cd server && retry $COMPOSE up -d --remove-orphans)
+  docker restart mockapi-nginx 2>/dev/null || true
 fi
 
 if [ "$DEPLOY_MOCK" = "true" ]; then

@@ -7,8 +7,14 @@ const { connectRedis } = require('../config/redis');
 const subscribeProject = async (req, res) => {
   try {
     const username = req.user?.username;
+    const isGuest = req.user?.isGuest || req.user?.role === 'guest';
+
     if (!username) {
       return res.status(401).json({ error: 'User not authenticated' });
+    }
+
+    if (isGuest) {
+      return res.status(403).json({ error: 'Guest accounts cannot subscribe. Please register or log in first.' });
     }
 
     const { projectId } = req.body;

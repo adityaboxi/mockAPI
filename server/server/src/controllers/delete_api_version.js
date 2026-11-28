@@ -13,7 +13,7 @@ async function delete_api_version(req, res) {
   const username = req.user?.username;
   const role = req.user?.role;
 
-  if (!username || role === 'guest') {
+  if (!username) {
     return res.status(401).json({ error: 'Authentication required' });
   }
   if (!versionId || !projectId) {

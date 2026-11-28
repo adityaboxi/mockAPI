@@ -2,12 +2,15 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
+import { useSubscription } from "../context/SubscriptionContext";
 import { useToast } from "../context/ToastContext";
 import { useNavigate } from "react-router-dom";
+import PlanBadge from "../components/PlanBadge";
 
 const Setting = () => {
   const { theme, toggleTheme } = useTheme();
-  const { user, logout, refreshUser, unsubscribeUser } = useAuth();
+  const { user, logout, refreshUser } = useAuth();
+  const { status, openSubscribeModal } = useSubscription();
   const { showSuccess, showError } = useToast();
   const navigate = useNavigate();
   const isWhiteTheme = theme === "white";
@@ -271,22 +274,25 @@ const Setting = () => {
           `}
         >
           <div className="space-y-0.5 select-none min-w-0 flex-1">
-            <h3 className="text-xs font-semibold tracking-wide">
-              {!isAuthenticated
-                ? "Session Status"
-                : !isSubscribed
-                ? "Premium Access"
-                : "Subscription Active"}
-            </h3>
+            <div className="flex items-center gap-2">
+              <h3 className="text-xs font-semibold tracking-wide">
+                {!isAuthenticated
+                  ? "Session Status"
+                  : !isSubscribed
+                  ? "Subscription & Plan"
+                  : "Subscription Active"}
+              </h3>
+              <PlanBadge />
+            </div>
             <p className={`text-[11px] leading-relaxed ${mutedText}`}>
               {!isAuthenticated
-                ? "You are browsing as a guest. Sign in to unlock full features."
+                ? "You are browsing as a guest (1 workspace limit). Sign in to unlock full features."
                 : !isSubscribed
-                ? `Signed in as @${user?.username || "user"}. Subscribe for unlimited access.`
-                : `Welcome back, @${user?.username || "user"}! Pro features are enabled.`}
+                ? `Signed in as @${user?.username || "user"} (Free: ${status?.limits?.maxProjects ?? 2} workspaces). Upgrade for 5 workspaces & 30 APIs.`
+                : `Welcome back, @${user?.username || "user"}! Pro features are enabled (5 workspaces, 30 APIs).`}
             </p>
           </div>
-          <div className="shrink-0 flex items-center">
+          <div className="shrink-0 flex items-center gap-2">
             {!isAuthenticated ? (
               <button
                 type="button"
@@ -303,36 +309,40 @@ const Setting = () => {
               </button>
             ) : (
               <>
-                {!isSubscribed && (
+                <button
+                  type="button"
+                  onClick={() => navigate("/subscribe")}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-all ${actionBtn} ${actionBtnHover} whitespace-nowrap`}
+                >
+                  History & Plans
+                </button>
+                {!isSubscribed ? (
                   <button
                     type="button"
-                    onClick={() => navigate("/subscribe")}
-                    disabled={isProcessing}
+                    onClick={() => openSubscribeModal("payment")}
                     className={`
                       px-3.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-200
-                      bg-rose-600 hover:bg-rose-500 text-white
-                      focus:outline-none focus:ring-2 focus:ring-rose-500 focus:ring-offset-2
+                      bg-blue-600 hover:bg-blue-500 text-white
+                      focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2
                       ${isWhiteTheme ? "focus:ring-offset-white" : "focus:ring-offset-zinc-900"}
-                      whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed
+                      whitespace-nowrap
                     `}
                   >
-                    Subscribe
+                    Upgrade to Pro
                   </button>
-                )}
-                {isSubscribed && (
+                ) : (
                   <button
                     type="button"
-                    onClick={handleCancelSubscription}
-                    disabled={isProcessing}
+                    onClick={() => openSubscribeModal("cancel_confirm")}
                     className={`
                       px-3.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-200
                       ${actionBtn}
                       focus:outline-none focus:ring-2 focus:ring-rose-500 focus:ring-offset-2
                       ${isWhiteTheme ? "focus:ring-offset-white" : "focus:ring-offset-zinc-900"}
-                      whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed
+                      whitespace-nowrap
                     `}
                   >
-                    {isProcessing ? "Processing..." : "Cancel"}
+                    Downgrade
                   </button>
                 )}
               </>

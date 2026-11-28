@@ -36,7 +36,7 @@ export const ProjectProvider = ({ children }) => {
 
   // ─── Fetch projects from backend ──────────────────────────────────────────
   const fetchProjects = useCallback(async () => {
-    if (!user?.username || user?.role === 'guest') {
+    if (!user?.username) {
       if (isMountedRef.current) {
         setProjects([]);
         setIsLoading(false);
@@ -100,7 +100,7 @@ export const ProjectProvider = ({ children }) => {
     verificationCache.current.clear();
     pendingVerification.current.clear();
 
-    if (!user || user.role === 'guest') {
+    if (!user || !user.username) {
       setCurrentProject(null);
       setProjects([]);
       setIsLoading(false);
@@ -113,7 +113,7 @@ export const ProjectProvider = ({ children }) => {
   // ─── Verify project access (with caching) ──────────────────────────────────
   const verifyProjectAccess = useCallback(async (projectId) => {
     if (!projectId) return false;
-    if (!user || user.role === 'guest') return false;
+    if (!user) return false;
 
     if (verificationCache.current.has(projectId)) {
       return verificationCache.current.get(projectId);

@@ -10,7 +10,10 @@ import {
 import { socket } from '../socket';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { useSubscription } from '../context/SubscriptionContext';
 import { apiClient } from '../services/apiClient';
+import PlanBadge from '../components/PlanBadge';
+import UpgradePrompt from '../components/UpgradePrompt';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -848,13 +851,25 @@ function Dashboard() {
             LIVE GATEWAY
           </span>
         </div>
-        <div className="flex-1 flex items-center justify-end gap-4 text-sm">
+        <div className="flex-1 flex items-center justify-end gap-3 text-sm">
           <span className={`${mutedText} font-medium`}>{currentProjectName}</span>
+          <PlanBadge />
           <span className={`${isWhiteTheme ? 'text-gray-400' : 'text-zinc-600'}`}>
-            {user?.username || 'Guest'}
+            {user?.role === 'guest' ? 'Guest' : (user?.username || 'Guest')}
           </span>
         </div>
       </header>
+
+      {/* Plan / Guest Banner */}
+      {user?.role === 'guest' ? (
+        <div className="px-5 pt-2 shrink-0">
+          <UpgradePrompt compact feature="persistent telemetry & multiple workspaces" />
+        </div>
+      ) : !user?.subscribe ? (
+        <div className="px-5 pt-2 shrink-0">
+          <UpgradePrompt compact feature="30 endpoints per workspace & priority mock clusters" />
+        </div>
+      ) : null}
 
       {/* ========== BODY ========== */}
       <div className="flex flex-1 min-h-0">

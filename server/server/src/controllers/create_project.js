@@ -63,12 +63,10 @@ async function create_project(req, res) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    if (user.role === 'guest') {
-      return res.status(403).json({ error: 'Guest users cannot create projects' });
-    }
-
+    const isGuest = user.role === 'guest';
     // ─── 3. Determine project limit & duplicate check ─────────
-    const maxProjects = user.subscribe ? 5 : 2;
+    // Guest accounts: exactly 1 project. Free: 2. Subscribed: 5.
+    const maxProjects = isGuest ? 1 : (user.subscribe ? 5 : 2);
 
     const trimmedProjectName = projectname.trim();
     const generatedCustomId = `${username}_${trimmedProjectName.replace(/\s+/g, '_')}`;
@@ -97,9 +95,11 @@ async function create_project(req, res) {
 
     if (!updatedUser) {
       return res.status(403).json({
-        error: `You have reached the maximum of ${maxProjects} projects. ${
-          user.subscribe ? 'Please upgrade your plan.' : 'Upgrade to create more.'
-        }`,
+        error: isGuest
+          ? 'Guest accounts can create only 1 workspace. Sign up to create more!'
+          : `You have reached the maximum of ${maxProjects} projects. ${
+              user.subscribe ? 'Please upgrade your plan.' : 'Upgrade to create more.'
+            }`,
       });
     }
 

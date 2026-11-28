@@ -7,6 +7,7 @@ import { useTheme } from './context/ThemeContext';
 import TitleUpdater from './components/TitleUpdater';
 import ToastContainer from './components/ToastContainer';
 import CommandPalette from './components/CommandPalette';
+import SubscriptionModal from './components/SubscriptionModal';
 
 // ─── Resilient Chunk Loading (Auto-Recovers after new deployments) ────
 const lazyWithRetry = (importFn) =>
@@ -67,6 +68,7 @@ function App() {
       <TitleUpdater />
       <ToastContainer />
       <CommandPalette />
+      <SubscriptionModal />
       <Suspense fallback={<RouteLoadingFallback />}>
         <Routes>
           {/* Redirect root to home */}
