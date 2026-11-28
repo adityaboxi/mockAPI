@@ -105,3 +105,4 @@ flowchart TB
     WorkerServer -.->|Traces & Spans| OTelLogger
     OTelLogger -.->|HTTP Ingest| TelemetryServer
     TelemetryServer -.->|WebSockets| TelemetryUI
+    
