@@ -2,6 +2,8 @@ require('dotenv').config();
 require('./opentelemetry/universal-logger');  // <-- Add this line FIRST
 
 const express = require('express');
+const requestId = require('./middleware/requestId');
+const deduplication = require('./middleware/deduplication');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const http = require('http');
@@ -33,6 +35,15 @@ const TeamLatency = require('./models/TeamLatency');
 const importRoutes = require('./routes/importRoutes');
 
 const app = express();
+// Attach middleware for request tracing and deduplication
+app.use(requestId);
+app.use((req, res, next) => {
+  // Ensure Redis client is ready before applying deduplication
+  if (mainRedisClient) {
+    return deduplication(mainRedisClient)(req, res, next);
+  }
+  next();
+});
 const server = http.createServer(app);
 
 console.log('[Server] 🚀 Starting server...');
