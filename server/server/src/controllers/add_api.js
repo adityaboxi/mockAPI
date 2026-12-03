@@ -282,23 +282,48 @@ async function add_api(req, res) {
       console.warn('[add-api] SystemEventLog warning:', logErr.message);
     }
 
-    if (req.io && newLog && (!redisClient || !redisClient.isOpen)) {
-      req.io.to(project_id).emit('new_api_log', newLog.toObject ? newLog.toObject() : newLog);
+    const logPayload = newLog ? (newLog.toObject ? newLog.toObject() : { ...newLog }) : null;
+    if (logPayload) {
+      logPayload.path = logPayload.url;
+      logPayload.status = logPayload.statusCode;
     }
 
+    let emittedViaRedis = false;
     try {
       if (redisClient && redisClient.isOpen) {
-        await redisClient.del(`api_history:${project_id}`);
-        await redisClient.del(`user_apis:${username}`);
-        await redisClient.del(`user:projects:${username}`);
+        const keysToDelete = new Set([
+          `api_history:${project_id}:${username}`,
+          `api_history:${project_id}`,
+          `initial_logs:${project_id}`,
+          `user_apis:${username}`,
+          `user:projects:${username}`,
+          `dashboard:${username}`,
+        ]);
+        for (const member of project.members || []) {
+          keysToDelete.add(`api_history:${project_id}:${member}`);
+          keysToDelete.add(`user_apis:${member}`);
+          keysToDelete.add(`user:projects:${member}`);
+          keysToDelete.add(`dashboard:${member}`);
+        }
+        await redisClient.del(Array.from(keysToDelete)).catch(() => {});
+        if (typeof redisClient.scanIterator === 'function') {
+          for await (const k of redisClient.scanIterator({ MATCH: `api_version:${project_id}:*`, COUNT: 100 })) {
+            await redisClient.del(k).catch(() => {});
+          }
+        }
+        if (logPayload) {
+          await redisClient.publish('ws:new_api_log', JSON.stringify(logPayload));
+        }
         await redisClient.publish('api_history_update', JSON.stringify({ projectId: project_id }));
-      } else if (req.io) {
-        req.io.to(project_id).emit('api_history_update', { projectId: project_id });
+        emittedViaRedis = true;
       }
-    } catch (_) {
-      if (req.io) {
-        req.io.to(project_id).emit('api_history_update', { projectId: project_id });
+    } catch (_) {}
+
+    if (!emittedViaRedis && req.io) {
+      if (logPayload) {
+        req.io.to(project_id).emit('new_api_log', logPayload);
       }
+      req.io.to(project_id).emit('api_history_update', { projectId: project_id });
     }
 
     return res.status(201).json({

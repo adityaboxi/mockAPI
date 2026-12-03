@@ -129,6 +129,21 @@ function NetworkTestInline({ onComplete, isWhiteTheme }) {
       timestamp: Date.now(),
     };
 
+    try {
+      localStorage.setItem('mockapi_client_latency_ms', String(avgRounded));
+      sessionStorage.setItem('mockapi_latency_checked', '1');
+    } catch (_) {}
+
+    fetch(`${API_BASE}/api/latency-report`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(localStorage.getItem('auth_token') ? { Authorization: `Bearer ${localStorage.getItem('auth_token')}` } : {}),
+      },
+      body: JSON.stringify({ rtts: avgRounded }),
+    }).catch(() => {});
+
     onComplete?.(true);
   }, [onComplete]);
 

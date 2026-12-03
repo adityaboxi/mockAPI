@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useTheme } from "../context/ThemeContext";
 import { useProject } from "../context/ProjectContext";
 import { useSocket } from "../context/SocketContext";
+import { acquireProject, releaseProject } from "../socket";
 
 // Color mapping for HTTP methods
 const methodColor = {
@@ -49,7 +50,6 @@ function ApiLog() {
         setIsConnected(true);
         setSocketError(null);
       }
-      socket.emit("join_project", projectId);
     };
 
     const onConnectError = () => {
@@ -63,8 +63,26 @@ function ApiLog() {
       if (mountedRef.current) setIsConnected(false);
     };
 
+    const getLogUniqueKey = (l) => {
+      if (l._id || l.id) return String(l._id || l.id);
+      const rawTs = l.createdAt || l.timestamp || '';
+      const tsNorm = typeof rawTs === 'number' ? rawTs : (rawTs ? new Date(rawTs).getTime() : '');
+      return `${l.projectId || l.project_id || ''}:${(l.method || 'GET').toUpperCase()}:${l.url || l.path || '/'}:${l.statusCode || l.status || 200}:${l.latency_ms ?? l.gateway_latency ?? ''}:${tsNorm}`;
+    };
+
     const onInitialLogs = (dbLogs) => {
-      if (mountedRef.current) setLogs(Array.isArray(dbLogs) ? dbLogs : []);
+      if (!mountedRef.current) return;
+      const list = Array.isArray(dbLogs) ? dbLogs : [];
+      const seen = new Set();
+      const deduped = [];
+      for (const item of list) {
+        const k = getLogUniqueKey(item);
+        if (!seen.has(k)) {
+          seen.add(k);
+          deduped.push(item);
+        }
+      }
+      setLogs(deduped);
     };
 
     let flushTimer = null;
@@ -75,8 +93,16 @@ function ApiLog() {
       const incoming = [...logBuffer];
       logBuffer.length = 0;
       setLogs((prev) => {
-        const idSet = new Set(prev.map((l) => l._id || l.id));
-        const filteredIncoming = incoming.filter((l) => !idSet.has(l._id || l.id));
+        const idSet = new Set(prev.map(getLogUniqueKey));
+        const filteredIncoming = [];
+        for (const l of incoming) {
+          const k = getLogUniqueKey(l);
+          if (!idSet.has(k)) {
+            idSet.add(k);
+            filteredIncoming.push(l);
+          }
+        }
+        if (filteredIncoming.length === 0) return prev;
         return [...filteredIncoming.reverse(), ...prev].slice(0, 100);
       });
     };
@@ -101,18 +127,20 @@ function ApiLog() {
     socket.on("new_api_log", onNewApiLog);
 
     if (socket.connected) {
-      onConnect();
+      setIsConnected(true);
+      setSocketError(null);
     }
+    acquireProject(projectId);
 
     return () => {
       if (flushTimer) clearTimeout(flushTimer);
+      releaseProject(projectId);
       if (socket) {
         socket.off("connect", onConnect);
         socket.off("connect_error", onConnectError);
         socket.off("disconnect", onDisconnect);
         socket.off("initial_logs", onInitialLogs);
         socket.off("new_api_log", onNewApiLog);
-        if (projectId) socket.emit("leave_project", projectId);
       }
     };
   }, [projectId, socket]);

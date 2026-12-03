@@ -2,6 +2,8 @@ require('../opentelemetry/universal-logger');  // <-- Add this line FIRST
 
 const Project = require('../models/Project');
 const ProjectApiHistory = require('../models/ProjectApiHistory');
+const ProjectLatency = require('../models/ProjectLatency');
+const TeamLatency = require('../models/TeamLatency');
 const User = require('../models/User');
 const { connectRedis } = require('../config/redis');
 const projectQueue = require('../queues/projectQueue');
@@ -56,7 +58,7 @@ async function create_project(req, res) {
   try {
     // ─── 2. Fetch user from DB ─────────────────────────────
     const user = await User.findOne({ username })
-      .select('role subscribe noofProjects')
+      .select('role subscribe noofProjects latency')
       .lean();
 
     if (!user) {
@@ -122,7 +124,7 @@ async function create_project(req, res) {
     // ─── 8. Save project ────────────────────────────────────
     const savedProject = await Project.create(newProject);
 
-    // ─── 9. Create project history ──────────────────────────
+    // ─── 9. Create project history & seed initial latency ───
     const projectHistory = new ProjectApiHistory({
       projectID: generatedCustomId,
       projectCode: invitationCode,
@@ -130,6 +132,16 @@ async function create_project(req, res) {
       endpoints: [],
     });
     await projectHistory.save();
+
+    if (user.latency && Number(user.latency) > 0) {
+      const baseRtt = Math.round(Number(user.latency));
+      try {
+        await Promise.all([
+          TeamLatency.create({ project_id: generatedCustomId, username, averageRtt: baseRtt, sampleCount: 1 }),
+          ProjectLatency.create({ project_id: generatedCustomId, averageRtt: baseRtt, sampleCount: 1 }),
+        ]);
+      } catch (_) {}
+    }
 
     // ─── 10. Queue job (non-blocking) ───────────────────────
     try {
@@ -145,8 +157,11 @@ async function create_project(req, res) {
     try {
       const client = await connectRedis();
       if (client && client.isOpen) {
-        await client.del(`user:projects:${username}`);
-        await client.del(`user_apis:${username}`);
+        await Promise.all([
+          client.del(`user:projects:${username}`),
+          client.del(`user_apis:${username}`),
+          client.del(`dashboard:${username}`),
+        ]);
       }
     } catch (_) {}
 

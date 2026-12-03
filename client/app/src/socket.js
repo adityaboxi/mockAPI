@@ -48,27 +48,92 @@ if (process.env.NODE_ENV !== 'production') {
   globalScope.__MOCKAPI_SOCKET_INSTANCE__ = socket;
 }
 
-// Connection lifecycle logs & recovery
-socket.on('connect', () => {
-  if (process.env.NODE_ENV !== 'production') {
-    console.log('[Socket] Connected to server:', socket.id);
-  }
-});
+// ─── Ref-counted room & project subscriptions (prevents duplicate joins & stale rooms on reconnect) ──
+const activeRooms = globalScope.__MOCKAPI_ACTIVE_ROOMS__ || new Map();
+const activeProjects = globalScope.__MOCKAPI_ACTIVE_PROJECTS__ || new Map();
+if (process.env.NODE_ENV !== 'production') {
+  globalScope.__MOCKAPI_ACTIVE_ROOMS__ = activeRooms;
+  globalScope.__MOCKAPI_ACTIVE_PROJECTS__ = activeProjects;
+}
 
-socket.on('disconnect', (reason) => {
-  if (process.env.NODE_ENV !== 'production') {
-    console.warn('[Socket] Disconnected. Reason:', reason);
+export function acquireRoom(roomName) {
+  if (!roomName || typeof roomName !== 'string') return;
+  const count = activeRooms.get(roomName) || 0;
+  activeRooms.set(roomName, count + 1);
+  if (count === 0 && socket.connected) {
+    socket.emit('join_room', roomName);
   }
-  // If server closed connection abruptly, proactively attempt reconnect
-  if (reason === 'io server disconnect') {
-    socket.connect();
-  }
-});
+}
 
-socket.on('connect_error', (err) => {
-  if (process.env.NODE_ENV !== 'production') {
-    console.error('[Socket] Connection error:', err.message);
+export function releaseRoom(roomName) {
+  if (!roomName || typeof roomName !== 'string') return;
+  const count = activeRooms.get(roomName) || 0;
+  if (count <= 1) {
+    activeRooms.delete(roomName);
+    if (socket.connected) {
+      socket.emit('leave_room', roomName);
+    }
+  } else {
+    activeRooms.set(roomName, count - 1);
   }
-});
+}
+
+export function acquireProject(projectId) {
+  if (!projectId || typeof projectId !== 'string') return;
+  const count = activeProjects.get(projectId) || 0;
+  activeProjects.set(projectId, count + 1);
+  if (count === 0 && socket.connected) {
+    socket.emit('join_project', projectId);
+  }
+}
+
+export function releaseProject(projectId) {
+  if (!projectId || typeof projectId !== 'string') return;
+  const count = activeProjects.get(projectId) || 0;
+  if (count <= 1) {
+    activeProjects.delete(projectId);
+    if (socket.connected) {
+      socket.emit('leave_project', projectId);
+    }
+  } else {
+    activeProjects.set(projectId, count - 1);
+  }
+}
+
+function rejoinAllRooms() {
+  for (const roomName of activeRooms.keys()) {
+    socket.emit('join_room', roomName);
+  }
+  for (const projectId of activeProjects.keys()) {
+    socket.emit('join_project', projectId);
+  }
+}
+
+// Ensure lifecycle listeners are attached once per singleton socket
+if (!socket.__mockapiLifecycleAttached) {
+  socket.__mockapiLifecycleAttached = true;
+
+  socket.on('connect', () => {
+    rejoinAllRooms();
+    if (process.env.NODE_ENV !== 'production') {
+      console.log('[Socket] Connected to server:', socket.id);
+    }
+  });
+
+  socket.on('disconnect', (reason) => {
+    if (process.env.NODE_ENV !== 'production') {
+      console.warn('[Socket] Disconnected. Reason:', reason);
+    }
+    if (reason === 'io server disconnect') {
+      socket.connect();
+    }
+  });
+
+  socket.on('connect_error', (err) => {
+    if (process.env.NODE_ENV !== 'production') {
+      console.error('[Socket] Connection error:', err.message);
+    }
+  });
+}
 
 export default socket;

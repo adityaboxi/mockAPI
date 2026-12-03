@@ -76,7 +76,8 @@ async function join_project(req, res) {
       timestamp: new Date().toISOString(),
     };
 
-    // Emit real-time notification
+    // Emit real-time notification once (Redis Pub/Sub across pods, or local fallback)
+    let notifiedViaRedis = false;
     try {
       if (redisClient && redisClient.isOpen) {
         await redisClient.publish(
@@ -87,10 +88,11 @@ async function join_project(req, res) {
             data: notificationPayload,
           })
         );
+        notifiedViaRedis = true;
       }
     } catch (_) {}
 
-    if (req.io) {
+    if (!notifiedViaRedis && req.io) {
       req.io.to(`user_${project.username}`).emit('incoming_join_request', notificationPayload);
     }
 

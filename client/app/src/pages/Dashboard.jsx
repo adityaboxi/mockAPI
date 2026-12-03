@@ -7,7 +7,7 @@ import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, Tooltip,
   ResponsiveContainer, CartesianGrid
 } from 'recharts';
-import { socket } from '../socket';
+import { socket, acquireProject, releaseProject } from '../socket';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useSubscription } from '../context/SubscriptionContext';
@@ -291,14 +291,19 @@ function Dashboard() {
   // ---------- Fetch initial recent logs ----------
   useEffect(() => {
     if (!selectedVersion?.projectId) return;
+    seenLogKeysRef.current.clear();
     const controller = new AbortController();
     apiClient
       .get(`/api/recent-logs?project_id=${encodeURIComponent(selectedVersion.projectId)}`, {
         signal: controller.signal,
+        skipCache: true,
       })
       .then((data) => {
         if (!mountedRef.current) return;
         const fetched = data.logs || [];
+        fetched.forEach((l) => {
+          if (l._id) seenLogKeysRef.current.add(l._id);
+        });
         setRecentLogs(fetched);
         if (fetched.length > 0) {
           const total = fetched.length;
@@ -310,6 +315,14 @@ function Dashboard() {
             successCount: succ,
             errorCount: Math.max(0, total - succ),
             lastCallTime: fetched[0]?.timestamp || null,
+          });
+        } else {
+          setLiveStats({
+            totalCalls: 0,
+            avgLatency: 0,
+            successCount: 0,
+            errorCount: 0,
+            lastCallTime: null,
           });
         }
       })
@@ -375,18 +388,20 @@ function Dashboard() {
   useEffect(() => {
     if (!socket || !selectedVersion?.projectId) return;
 
-    socket.emit('join_project', selectedVersion.projectId);
+    const activeProjId = selectedVersion.projectId;
+    acquireProject(activeProjId);
+    let chartDebounceTimer = null;
 
     const onNewLog = (logData) => {
       if (!mountedRef.current || !logData) return;
       const targetProj = logData.project_id || logData.projectId;
-      if (targetProj && targetProj !== selectedVersion.projectId) return;
+      if (targetProj && targetProj !== activeProjId) return;
 
-      let rawTime = logData.timestamp;
+      let rawTime = logData.timestamp || logData.createdAt;
       let tsNum = typeof rawTime === 'number' ? rawTime : (rawTime ? new Date(rawTime).getTime() : Date.now());
       if (tsNum < 1e11) tsNum = tsNum * 1000;
 
-      const uniqueKey = logData._id || `${targetProj}:${logData.method}:${logData.path || logData.url}:${tsNum}:${logData.latency_ms || logData.gateway_latency}`;
+      const uniqueKey = logData._id || `${targetProj}:${logData.method}:${logData.path || logData.url}:${tsNum}:${logData.latency_ms || logData.gateway_latency || 0}`;
 
       if (seenLogKeysRef.current.has(uniqueKey)) {
         return;
@@ -405,7 +420,7 @@ function Dashboard() {
       const normLog = {
         _id: uniqueKey,
         method: (logData.method || 'GET').toUpperCase(),
-        path: logData.path || '/',
+        path: logData.path || logData.url || '/',
         status: statusVal,
         statusCode: statusVal,
         gateway_latency: gatewayLatency,
@@ -433,27 +448,33 @@ function Dashboard() {
       });
 
       const selectedPathNorm = (selectedVersion.path || '').replace(/^\//, '');
-      const incomingPathNorm = (logData.path || '').replace(/^\//, '');
+      const incomingPathNorm = (normLog.path || '').replace(/^\//, '');
       if (
         incomingPathNorm.endsWith(selectedPathNorm) ||
         selectedPathNorm.endsWith(incomingPathNorm) ||
-        logData.path === selectedVersion.path
+        normLog.path === selectedVersion.path
       ) {
-        fetchChartData(
-          selectedVersion.projectId,
-          selectedVersion.path,
-          selectedVersion.method,
-          timeRange,
-          true,
-          true
-        );
+        if (chartDebounceTimer) clearTimeout(chartDebounceTimer);
+        chartDebounceTimer = setTimeout(() => {
+          if (mountedRef.current) {
+            fetchChartData(
+              selectedVersion.projectId,
+              selectedVersion.path,
+              selectedVersion.method,
+              timeRange,
+              true,
+              true
+            );
+          }
+        }, 500);
       }
     };
 
     socket.on('new_api_log', onNewLog);
     return () => {
+      if (chartDebounceTimer) clearTimeout(chartDebounceTimer);
       socket.off('new_api_log', onNewLog);
-      socket.emit('leave_project', selectedVersion.projectId);
+      releaseProject(activeProjId);
     };
   }, [socket, selectedVersion, timeRange, fetchChartData]);
 

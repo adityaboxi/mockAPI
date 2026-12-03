@@ -58,6 +58,10 @@ const userSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    aiCalls: {
+      type: Number,
+      default: 0,
+    },
   },
   {
     timestamps: true,

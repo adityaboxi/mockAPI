@@ -22,27 +22,22 @@ async function logs(req, res) {
       statusCode: statusCode || 200,
     });
 
+    const logPayload = newLog.toObject ? newLog.toObject() : { ...newLog };
+    logPayload.path = logPayload.url;
+    logPayload.status = logPayload.statusCode;
+
+    let published = false;
     try {
       const client = await connectRedis();
       if (client && client.isOpen) {
-        await client.publish('ws:new_api_log', JSON.stringify({
-          project_id: projectId,
-          projectId: projectId,
-          method: method || 'GET',
-          path: url || '/',
-          status: Number(statusCode) || 200,
-          statusCode: Number(statusCode) || 200,
-          timestamp: new Date(),
-          latency_ms: 0,
-          total_latency: 0,
-        }));
-      } else if (req.io && projectId) {
-        req.io.to(projectId).emit('new_api_log', newLog.toObject ? newLog.toObject() : newLog);
+        await client.del(`initial_logs:${projectId}`).catch(() => {});
+        await client.publish('ws:new_api_log', JSON.stringify(logPayload));
+        published = true;
       }
-    } catch (_) {
-      if (req.io && projectId) {
-        req.io.to(projectId).emit('new_api_log', newLog.toObject ? newLog.toObject() : newLog);
-      }
+    } catch (_) {}
+
+    if (!published && req.io && projectId) {
+      req.io.to(projectId).emit('new_api_log', logPayload);
     }
 
     return res.status(201).json({ success: true, message: 'System event logged successfully' });

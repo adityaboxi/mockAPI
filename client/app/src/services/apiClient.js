@@ -153,7 +153,15 @@ async function request(endpoint, options = {}) {
   }
 
   const execute = async () => {
-    const headers = buildHeaders(options.headers, isFormData);
+    const {
+      headers: customHeaders,
+      body: _rawBody,
+      cache: _cache,
+      skipCache: _skipCache,
+      ttl: _ttl,
+      ...restOptions
+    } = options;
+    const headers = buildHeaders(customHeaders, isFormData);
 
     // Conditional request: send ETag if available
     const cachedEntry = responseCache.get(cacheKey);
@@ -162,10 +170,10 @@ async function request(endpoint, options = {}) {
     }
 
     const fetchOptions = {
+      credentials: 'include',
+      ...restOptions,
       method,
       headers,
-      credentials: 'include',
-      ...options,
     };
 
     if (options.body && typeof options.body === 'object' && !isFormData) {

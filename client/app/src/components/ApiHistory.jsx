@@ -5,6 +5,7 @@ import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import { useApiVersion } from "../context/ApiVersionContext";
 import { useSocket } from "../context/SocketContext";
+import { acquireProject, releaseProject } from "../socket";
 import { apiClient } from "../services/apiClient";
 
 const INITIAL_SHOW = 3;
@@ -123,13 +124,13 @@ function ApiHistory({ isApiHistoryOpen, projectId: propProjectId }) {
     ];
 
     events.forEach((evt) => socket.on(evt, handleUpdate));
-    socket.emit("join_project", projectId);
+    acquireProject(projectId);
 
     return () => {
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      releaseProject(projectId);
       if (socket) {
         events.forEach((evt) => socket.off(evt, handleUpdate));
-        socket.emit("leave_project", projectId);
       }
     };
   }, [projectId, fetchHistory, socket]);

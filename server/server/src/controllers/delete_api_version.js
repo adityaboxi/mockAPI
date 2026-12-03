@@ -114,24 +114,56 @@ async function delete_api_version(req, res) {
       console.warn('[delete-api-version] SystemEventLog warning:', logErr.message);
     }
 
-    if (req.io && newLog) {
-      req.io.to(project.id).emit('new_api_log', newLog.toObject ? newLog.toObject() : newLog);
-      req.io.to(project.id).emit('api_history_update', { projectId: project.id });
+    const logPayload = newLog ? (newLog.toObject ? newLog.toObject() : { ...newLog }) : null;
+    if (logPayload) {
+      logPayload.path = logPayload.url;
+      logPayload.status = logPayload.statusCode;
     }
 
+    let emittedViaRedis = false;
     try {
       if (redisClient && redisClient.isOpen) {
-        const keys = await redisClient.keys(`api_history:${project.id}:*`);
-        if (keys && keys.length > 0) {
-          await redisClient.del(keys);
+        const keysToDelete = new Set([
+          `api_history:${project.id}:${username}`,
+          `api_history:${project.id}`,
+          `initial_logs:${project.id}`,
+          `user_apis:${username}`,
+          `user:projects:${username}`,
+          `dashboard:${username}`,
+        ]);
+        for (const member of project.members || []) {
+          keysToDelete.add(`api_history:${project.id}:${member}`);
+          keysToDelete.add(`user_apis:${member}`);
+          keysToDelete.add(`user:projects:${member}`);
+          keysToDelete.add(`dashboard:${member}`);
         }
-        const userApiKeys = await redisClient.keys(`user_apis:*`);
-        if (userApiKeys && userApiKeys.length > 0) {
-          await redisClient.del(userApiKeys);
+        await redisClient.del(Array.from(keysToDelete)).catch(() => {});
+
+        if (typeof redisClient.scanIterator === 'function') {
+          const patterns = [`api_history:${project.id}:*`, `api_version:${project.id}:*`, `user_apis:*`];
+          for (const pat of patterns) {
+            const batch = [];
+            for await (const key of redisClient.scanIterator({ MATCH: pat, COUNT: 100 })) {
+              batch.push(key);
+            }
+            if (batch.length > 0) await redisClient.del(batch).catch(() => {});
+          }
+        }
+
+        if (logPayload) {
+          await redisClient.publish('ws:new_api_log', JSON.stringify(logPayload));
         }
         await redisClient.publish('api_history_update', JSON.stringify({ projectId: project.id }));
+        emittedViaRedis = true;
       }
     } catch (_) {}
+
+    if (!emittedViaRedis && req.io) {
+      if (logPayload) {
+        req.io.to(project.id).emit('new_api_log', logPayload);
+      }
+      req.io.to(project.id).emit('api_history_update', { projectId: project.id });
+    }
 
     return res.status(200).json({ success: true, message: 'Version deleted successfully' });
   } catch (error) {

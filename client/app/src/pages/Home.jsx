@@ -10,6 +10,7 @@ import ApiHistory from "../components/ApiHistory";
 import ApiLog from "../components/ApiLog";
 import Footer from "../components/Footer";
 import PlanBadge from "../components/PlanBadge";
+import LatencyModal from "../components/LatencyModal";
 
 function Home() {
   const { theme, toggleTheme } = useTheme();
@@ -44,6 +45,18 @@ function Home() {
       return false;
     }
   });
+
+  const [showSessionLatencyModal, setShowSessionLatencyModal] = useState(false);
+
+  useEffect(() => {
+    if (!user?.username) return;
+    try {
+      const alreadyChecked = sessionStorage.getItem("mockapi_latency_checked");
+      if (!alreadyChecked && user.role === "guest") {
+        setShowSessionLatencyModal(true);
+      }
+    } catch (_) {}
+  }, [user?.username, user?.role]);
 
   const currentProjectName = currentProject?.name || "No Workspace Selected";
   const currentProjectId = currentProject?.id || "";
@@ -258,17 +271,6 @@ function Home() {
             </svg>
           </button>
 
-          {/* Dashboard */}
-          <button
-            type="button"
-            onClick={() => navigate('/dashboard')}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all ${pillBg} ${mutedText} ${hoverText}`}
-            aria-label="Open Telemetry Dashboard"
-            title="Telemetry Dashboard"
-          >
-            <span>📊 Dashboard</span>
-          </button>
-
           <div className={`w-px h-4 ${isWhiteTheme ? "bg-slate-200" : "bg-zinc-800"}`} />
 
           {/* User Account / Auth Status */}
@@ -334,6 +336,13 @@ function Home() {
       </div>
 
       <Footer />
+      <LatencyModal
+        isOpen={showSessionLatencyModal}
+        onComplete={() => {
+          try { sessionStorage.setItem("mockapi_latency_checked", "1"); } catch (_) {}
+          setShowSessionLatencyModal(false);
+        }}
+      />
     </div>
   );
 }

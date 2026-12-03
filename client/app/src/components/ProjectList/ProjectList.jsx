@@ -3,6 +3,7 @@ import React, { useEffect, useCallback, useRef, useMemo } from "react";
 import ProjectItem from "./ProjectItem";
 import CreateJoinSection from "../CreateJoinSection";
 import { useSocket } from "../../context/SocketContext";
+import { acquireRoom, releaseRoom, acquireProject, releaseProject } from "../../socket";
 import { useProject } from "../../context/ProjectContext";
 
 function ProjectList({ user, onProjectSelect, theme }) {
@@ -20,7 +21,6 @@ function ProjectList({ user, onProjectSelect, theme }) {
   } = useProject();
 
   const isWhiteTheme = theme === "white";
-  const joinedRooms = useRef(new Set());
   const safeProjects = Array.isArray(projects) ? projects : [];
 
   // ---------- Memoize project IDs ----------
@@ -31,44 +31,24 @@ function ProjectList({ user, onProjectSelect, theme }) {
     if (!socket || !user?.username) return;
 
     const userRoom = `user_${user.username}`;
-    if (!joinedRooms.current.has(userRoom)) {
-      socket.emit("join_room", userRoom);
-      joinedRooms.current.add(userRoom);
-    }
+    acquireRoom(userRoom);
 
-    projectIds.forEach((projectId) => {
-      if (projectId && !joinedRooms.current.has(projectId)) {
-        socket.emit("join_project", projectId);
-        joinedRooms.current.add(projectId);
-      }
-    });
+    const activeIds = projectIds.filter(Boolean);
+    activeIds.forEach((pid) => acquireProject(pid));
 
     const handleProjectCreatedSocket = (data) => {
       if (!data?.project) return;
       addProject(data.project);
-      if (socket && data.project.id && !joinedRooms.current.has(data.project.id)) {
-        socket.emit("join_project", data.project.id);
-        joinedRooms.current.add(data.project.id);
-      }
     };
 
     const handleProjectDeletedSocket = ({ projectId }) => {
       if (!projectId) return;
       deleteProject(projectId);
-      joinedRooms.current.delete(projectId);
-      if (socket) {
-        socket.emit("leave_project", projectId);
-      }
     };
 
     const handleJoinApproved = (data) => {
       if (!data?.project) return;
-      const newProject = data.project;
-      addProject(newProject);
-      if (socket && newProject.id && !joinedRooms.current.has(newProject.id)) {
-        socket.emit("join_project", newProject.id);
-        joinedRooms.current.add(newProject.id);
-      }
+      addProject(data.project);
     };
 
     const handleStatusChanged = ({ projectId, isActive }) => {
@@ -95,6 +75,8 @@ function ProjectList({ user, onProjectSelect, theme }) {
     socket.on("member_joined", handleMemberJoined);
 
     return () => {
+      releaseRoom(userRoom);
+      activeIds.forEach((pid) => releaseProject(pid));
       socket.off("project_created", handleProjectCreatedSocket);
       socket.off("project_deleted", handleProjectDeletedSocket);
       socket.off("join_request_approved", handleJoinApproved);
@@ -111,11 +93,7 @@ function ProjectList({ user, onProjectSelect, theme }) {
     if (!newProject?.id) return;
     addProject(newProject);
     selectProject(newProject.projectname, newProject.id, newProject.invitationCode);
-    if (socket && newProject.id && !joinedRooms.current.has(newProject.id)) {
-      socket.emit("join_project", newProject.id);
-      joinedRooms.current.add(newProject.id);
-    }
-  }, [socket, addProject, selectProject]);
+  }, [addProject, selectProject]);
 
   const handleStatusChange = useCallback((projectId, newStatus) => {
     setProjectStatus(projectId, newStatus);

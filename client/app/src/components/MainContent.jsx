@@ -12,7 +12,7 @@ import RequestResponsePanels from "./maincomponentmemo/RequestResponsePanels";
 import Authtokenetc from "./maincomponentmemo/Authtokenetc";
 import CodeExportModal from "./CodeExportModal";
 import MockTesterModal from "./MockTesterModal";
-import { socket } from "../socket";
+import { socket, acquireRoom, releaseRoom } from "../socket";
 import { apiClient } from "../services/apiClient";
 
 const UPDATE_API_URL = import.meta.env.VITE_API_URL_UPDATE_API || '/api/update-api';
@@ -25,7 +25,7 @@ const MOCK_API_BASE_URL = import.meta.env.VITE_MOCK_API_BASE_URL || 'http://loca
 function MainContent() {
   const { theme } = useTheme();
   const { currentProject } = useProject();
-  const { currentVersionData, loadVersion } = useApiVersion();
+  const { currentVersionData, loadVersion, clearVersion } = useApiVersion();
   const { user } = useAuth();
   const { showSuccess, showError, showWarning, showInfo } = useToast();
   const [reverseTimer, setReverseTimer] = useState(0);
@@ -77,6 +77,10 @@ function MainContent() {
   const timeoutsRef = useRef([]);
   const copyTimeoutRef = useRef(null);
   const pollFallbackTimerRef = useRef(null);
+  const pollRetryTimerRef = useRef(null);
+  const activeJobIdRef = useRef(null);
+  const isAiLoadingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const safeTimeout = (callback, delay) => {
     const id = setTimeout(() => {
@@ -88,22 +92,23 @@ function MainContent() {
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
       timeoutsRef.current.forEach(clearTimeout);
       if (timerRef.current) clearInterval(timerRef.current);
       if (pollFallbackTimerRef.current) clearTimeout(pollFallbackTimerRef.current);
+      if (pollRetryTimerRef.current) clearTimeout(pollRetryTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
-    if (!socket || !socket.connected || !user?.username) return;
+    if (!user?.username) return;
     const roomName = `user:${user.username}`;
-    socket.emit('join_room', roomName);
-    const onReconnect = () => socket.emit('join_room', roomName);
-    socket.on('connect', onReconnect);
-    return () => socket.off('connect', onReconnect);
-  }, [user]);
+    acquireRoom(roomName);
+    return () => releaseRoom(roomName);
+  }, [user?.username]);
 
   const safeParseJSON = (str) => {
     if (!str || !str.trim()) return null;
@@ -298,8 +303,21 @@ function MainContent() {
 
   const finalUrl = useMemo(() => buildFinalUrl(), [protocol, urlPath, pathParams, queryParams]);
 
+  // Only show loaded version's saved actualFullUrl if the user/AI hasn't modified URL/protocol/method
+  const activeVersionUrl = useMemo(() => {
+    if (!currentVersionData?.actualFullUrl) return '';
+    const normLoadedPath = (currentVersionData.urlPath || '').replace(/^\/+|\/+$/g, '');
+    const normCurrentPath = (urlPath || '').replace(/^\/+|\/+$/g, '');
+    const sameProto = (currentVersionData.protocol || 'http') === protocol;
+    const sameMethod = (currentVersionData.method || 'GET').toUpperCase() === method.toUpperCase();
+    if (normLoadedPath === normCurrentPath && sameProto && sameMethod) {
+      return currentVersionData.actualFullUrl;
+    }
+    return '';
+  }, [currentVersionData, urlPath, protocol, method]);
+
   const copyToClipboard = async () => {
-    const urlToCopy = currentVersionData?.actualFullUrl || finalUrl;
+    const urlToCopy = activeVersionUrl || finalUrl;
     if (!urlToCopy) return;
     await navigator.clipboard.writeText(urlToCopy);
     setCopied(true);
@@ -346,7 +364,7 @@ function MainContent() {
       });
 
       if (data.version && user?.username) {
-        await loadVersion(project_id, user.username, urlpath, data.version);
+        await loadVersion(project_id, user.username, urlpath, data.version, { skipCache: true });
       }
       setUpdateStatus("success");
       showSuccess(`Endpoint '${urlpath}' updated to ${data.version || 'new version'}!`);
@@ -396,7 +414,7 @@ function MainContent() {
       });
 
       if (user?.username) {
-        await loadVersion(project_id, user.username, urlpath, 'v1');
+        await loadVersion(project_id, user.username, urlpath, 'v1', { skipCache: true });
       }
       setNewApiStatus("success");
       showSuccess(`API endpoint '${urlpath}' created successfully!`);
@@ -414,80 +432,173 @@ function MainContent() {
     }
   };
 
-  // AI handlers
-  const applyAiResult = useCallback((result) => {
-    setProtocol(result.protocol || 'http');
-    setMethod(result.method || 'GET');
-    setUrlPath(result.urlPath || '');
-    setPathParams(result.pathParams || []);
-    setQueryParams(result.queryParams || []);
-    setRequestBody(result.requestBody ? JSON.stringify(result.requestBody, null, 2) : '');
-    setResponseBody(result.responseBody ? JSON.stringify(result.responseBody, null, 2) : '');
-    setIsAuthEnabled(result.isAuthEnabled || false);
-    setAuthScheme(result.authScheme || 'BearerAuth');
-    setLatency(result.latency || 0);
-    setRateLimit(result.rateLimit || 0);
-    setHeaders(result.headers || []);
-    setResponseHeaders(result.responseHeaders || []);
-    setCookies(result.cookies || []);
-    setIncludeAIResponse(result.includeAIResponse || false);
+  // Normalize AI / URL result and propagate across all studio UI components
+  const normalizeAndApplyBlueprint = useCallback((result, { startReverseTimer = false } = {}) => {
+    if (!result || typeof result !== 'object') return;
 
-    if (timerRef.current) clearInterval(timerRef.current);
-    setReverseTimer(OTP_TIMER);
-    timerRef.current = setInterval(() => {
-      setReverseTimer((prev) => {
-        if (prev <= 1) {
-          clearInterval(timerRef.current);
-          setOriginalPayload(null);
-          return 0;
+    // Detach any previously selected version's actualFullUrl so new URL propagates everywhere
+    clearVersion();
+
+    let rawPath = typeof result.urlPath === 'string' ? result.urlPath.trim() : '';
+    let detectedProtocol = result.protocol ? String(result.protocol).toLowerCase() : null;
+    const queryMap = new Map(
+      (Array.isArray(result.queryParams) ? result.queryParams : [])
+        .filter((q) => q && q.key)
+        .map((q) => [String(q.key).trim(), String(q.value ?? '')])
+    );
+
+    if (/^https?:\/\//i.test(rawPath)) {
+      try {
+        const parsed = new URL(rawPath);
+        if (!result.protocol) detectedProtocol = parsed.protocol.replace(':', '').toLowerCase();
+        rawPath = `${parsed.pathname}${parsed.search}`;
+      } catch (_) {
+        rawPath = rawPath.replace(/^https?:\/\/[^/]+/i, '');
+      }
+    }
+
+    const [pathPart, queryPart] = rawPath.split('?');
+    if (queryPart) {
+      const sp = new URLSearchParams(queryPart);
+      for (const [k, v] of sp.entries()) {
+        const cleanK = k.trim();
+        if (cleanK && !queryMap.has(cleanK)) {
+          queryMap.set(cleanK, v || 'value');
         }
-        return prev - 1;
-      });
-    }, 1000);
+      }
+    }
+
+    const cleanUrlPath = (pathPart || '')
+      .replace(/\{([a-zA-Z_][a-zA-Z0-9_]*)\}/g, ':$1')
+      .replace(/^\/+|\/+$/g, '')
+      .replace(/\/+/g, '/');
+
+    const incomingPathParamMap = new Map(
+      (Array.isArray(result.pathParams) ? result.pathParams : [])
+        .filter((p) => p && p.key)
+        .map((p) => [String(p.key).trim(), String(p.value ?? '')])
+    );
+    const syncedPathParams = [];
+    const seenPathKeys = new Set();
+    for (const m of cleanUrlPath.matchAll(/:([a-zA-Z_][a-zA-Z0-9_]*)/g)) {
+      const key = m[1];
+      if (!seenPathKeys.has(key)) {
+        seenPathKeys.add(key);
+        syncedPathParams.push({ key, value: incomingPathParamMap.get(key) ?? '' });
+      }
+    }
+    // Preserve any extra explicit pathParams that weren't in urlPath
+    for (const [key, value] of incomingPathParamMap.entries()) {
+      if (!seenPathKeys.has(key)) {
+        syncedPathParams.push({ key, value });
+      }
+    }
+
+    const syncedQueryParams = Array.from(queryMap.entries()).map(([key, value]) => ({ key, value }));
+
+    setProtocol(detectedProtocol === 'https' ? 'https' : 'http');
+    setMethod(result.method ? String(result.method).toUpperCase() : 'GET');
+    setUrlPath(cleanUrlPath);
+    setPathParams(syncedPathParams);
+    setQueryParams(syncedQueryParams);
+    setRequestBody(
+      result.requestBody
+        ? (typeof result.requestBody === 'string' ? result.requestBody : JSON.stringify(result.requestBody, null, 2))
+        : ''
+    );
+    setResponseBody(
+      result.responseBody
+        ? (typeof result.responseBody === 'string' ? result.responseBody : JSON.stringify(result.responseBody, null, 2))
+        : ''
+    );
+    setIsAuthEnabled(Boolean(result.isAuthEnabled));
+    setAuthScheme(result.authScheme || 'BearerAuth');
+    setExpectedToken(result.expectedToken || '');
+    setExpectedApiKey(result.expectedApiKey || '');
+    setLatency(Number(result.latency) || 0);
+    setRateLimit(Number(result.rateLimit) || 0);
+    setStatusCode(Number(result.statusCode) || 200);
+    setHeaders(Array.isArray(result.headers) ? result.headers : []);
+    setResponseHeaders(Array.isArray(result.responseHeaders) ? result.responseHeaders : []);
+    setCookies(Array.isArray(result.cookies) ? result.cookies : []);
+    setIncludeAIResponse(Boolean(result.includeAIResponse));
+
+    if (startReverseTimer) {
+      if (timerRef.current) clearInterval(timerRef.current);
+      setReverseTimer(OTP_TIMER);
+      timerRef.current = setInterval(() => {
+        setReverseTimer((prev) => {
+          if (prev <= 1) {
+            clearInterval(timerRef.current);
+            setOriginalPayload(null);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+  }, [clearVersion]);
+
+  const applyAiResult = useCallback((result) => {
+    normalizeAndApplyBlueprint(result, { startReverseTimer: true });
+  }, [normalizeAndApplyBlueprint]);
+
+  const clearPendingAiJob = useCallback(() => {
+    if (pollFallbackTimerRef.current) clearTimeout(pollFallbackTimerRef.current);
+    if (pollRetryTimerRef.current) clearTimeout(pollRetryTimerRef.current);
+    activeJobIdRef.current = null;
+    isAiLoadingRef.current = false;
+    setIsAiLoading(false);
+    setCurrentJobId(null);
+    localStorage.removeItem('pending_ai_job');
   }, []);
 
-  const pollForResult = useCallback(async (jobId) => {
+  const pollForResult = useCallback(async (jobId, attempt = 0) => {
+    if (!mountedRef.current || activeJobIdRef.current !== jobId) return;
+    if (attempt >= 45) {
+      clearPendingAiJob();
+      showError('AI request timed out. Please try again.');
+      return;
+    }
     try {
-      const data = await apiClient.get(`/api/ai-result/${jobId}`);
+      const data = await apiClient.get(`/api/ai-result/${jobId}`, { skipCache: true });
+      if (!mountedRef.current || activeJobIdRef.current !== jobId) return;
       if (data.status === 'completed') {
         applyAiResult(data.result);
-        setIsAiLoading(false);
-        localStorage.removeItem('pending_ai_job');
-        setCurrentJobId(null);
+        clearPendingAiJob();
       } else if (data.status === 'pending') {
-        setTimeout(() => pollForResult(jobId), 2000);
+        pollRetryTimerRef.current = setTimeout(() => pollForResult(jobId, attempt + 1), 1500);
       } else if (data.status === 'failed') {
-        setIsAiLoading(false);
-        localStorage.removeItem('pending_ai_job');
-        setCurrentJobId(null);
+        clearPendingAiJob();
+        showError(data.error || 'AI generation failed');
       }
     } catch {
-      setTimeout(() => pollForResult(jobId), 5000);
+      if (!mountedRef.current || activeJobIdRef.current !== jobId) return;
+      pollRetryTimerRef.current = setTimeout(() => pollForResult(jobId, attempt + 1), 3000);
     }
-  }, [applyAiResult]);
+  }, [applyAiResult, clearPendingAiJob, showError]);
 
   const startPollFallback = useCallback((jobId) => {
     if (pollFallbackTimerRef.current) clearTimeout(pollFallbackTimerRef.current);
     pollFallbackTimerRef.current = setTimeout(() => {
-      if (isAiLoading && currentJobId === jobId) pollForResult(jobId);
-    }, 3000);
-  }, [isAiLoading, currentJobId, pollForResult]);
+      if (mountedRef.current && isAiLoadingRef.current && activeJobIdRef.current === jobId) {
+        pollForResult(jobId, 0);
+      }
+    }, 2500);
+  }, [pollForResult]);
 
   useEffect(() => {
     if (!socket) return;
     const onResponse = (data) => {
-      if (data.jobId === currentJobId) {
+      if (data?.jobId && data.jobId === activeJobIdRef.current) {
         applyAiResult(data.response);
-        setIsAiLoading(false);
-        localStorage.removeItem('pending_ai_job');
-        setCurrentJobId(null);
+        clearPendingAiJob();
       }
     };
     const onError = (data) => {
-      if (data.jobId === currentJobId) {
-        setIsAiLoading(false);
-        localStorage.removeItem('pending_ai_job');
-        setCurrentJobId(null);
+      if (data?.jobId && data.jobId === activeJobIdRef.current) {
+        clearPendingAiJob();
+        showError(data.error || 'AI request failed');
       }
     };
     socket.on('ai:response', onResponse);
@@ -496,16 +607,22 @@ function MainContent() {
       socket.off('ai:response', onResponse);
       socket.off('ai:error', onError);
     };
-  }, [currentJobId, applyAiResult]);
+  }, [applyAiResult, clearPendingAiJob, showError]);
 
   useEffect(() => {
     const pending = localStorage.getItem('pending_ai_job');
     if (pending) {
       try {
-        const { jobId } = JSON.parse(pending);
+        const { jobId, timestamp } = JSON.parse(pending);
+        if (!jobId || (timestamp && Date.now() - timestamp > 120000)) {
+          localStorage.removeItem('pending_ai_job');
+          return;
+        }
+        activeJobIdRef.current = jobId;
+        isAiLoadingRef.current = true;
         setIsAiLoading(true);
         setCurrentJobId(jobId);
-        pollForResult(jobId);
+        pollForResult(jobId, 0);
       } catch {
         localStorage.removeItem('pending_ai_job');
       }
@@ -513,26 +630,30 @@ function MainContent() {
   }, [pollForResult]);
 
   const handleAskAi = async () => {
+    if (isAiLoadingRef.current) return;
     const parsedRequestBody = safeParseJSON(requestBody);
     const parsedResponseBody = safeParseJSON(responseBody);
     const payload = {
       protocol, method, urlPath, pathParams, queryParams,
       requestBody: parsedRequestBody, responseBody: parsedResponseBody,
       isAuthEnabled, authScheme, latency, rateLimit, headers, responseHeaders, cookies,
-      includeAIResponse, statusCode, geminiInput,
+      expectedToken, expectedApiKey, includeAIResponse, statusCode, geminiInput,
     };
     setGeminiInput('');
     setOriginalPayload(payload);
+    isAiLoadingRef.current = true;
     setIsAiLoading(true);
     try {
       const data = await apiClient.post(ASK_AI_URL, payload);
       if (data.protocol) {
         applyAiResult(data);
+        isAiLoadingRef.current = false;
         setIsAiLoading(false);
         return;
       }
       if (data.jobId) {
         const jobId = data.jobId;
+        activeJobIdRef.current = jobId;
         setCurrentJobId(jobId);
         localStorage.setItem('pending_ai_job', JSON.stringify({ jobId, timestamp: Date.now() }));
         startPollFallback(jobId);
@@ -541,7 +662,7 @@ function MainContent() {
       }
     } catch (error) {
       console.error('AI request failed:', error);
-      setIsAiLoading(false);
+      clearPendingAiJob();
       showError(error.message || 'AI request failed');
     }
   };
@@ -557,22 +678,7 @@ function MainContent() {
     try {
       const result = await apiClient.post(REVERSE_AI_URL, originalPayload);
       if (result.previousData) {
-        const prev = result.previousData;
-        setProtocol(prev.protocol || 'http');
-        setMethod(prev.method || 'GET');
-        setUrlPath(prev.urlPath || '');
-        setPathParams(prev.pathParams || []);
-        setQueryParams(prev.queryParams || []);
-        setRequestBody(prev.requestBody ? JSON.stringify(prev.requestBody, null, 2) : '');
-        setResponseBody(prev.responseBody ? JSON.stringify(prev.responseBody, null, 2) : '');
-        setIsAuthEnabled(prev.isAuthEnabled || false);
-        setAuthScheme(prev.authScheme || 'BearerAuth');
-        setLatency(prev.latency || 0);
-        setRateLimit(prev.rateLimit || 0);
-        setHeaders(prev.headers || []);
-        setResponseHeaders(prev.responseHeaders || []);
-        setCookies(prev.cookies || []);
-        setIncludeAIResponse(prev.includeAIResponse || false);
+        normalizeAndApplyBlueprint(result.previousData, { startReverseTimer: false });
         setOriginalPayload(null);
         showInfo('Reverted AI suggestion to previous blueprint');
       } else {
@@ -601,7 +707,7 @@ function MainContent() {
   };
 
   const generateCurlCommand = useCallback(() => {
-    const targetUrl = currentVersionData?.actualFullUrl || finalUrl;
+    const targetUrl = activeVersionUrl || finalUrl;
     if (!targetUrl) return '';
     let curl = `curl -X ${method} "${targetUrl}"`;
     const allHeaders = [...headers];
@@ -626,7 +732,7 @@ function MainContent() {
       curl += ` -d '${escapedBody}'`;
     }
     return curl;
-  }, [method, currentVersionData?.actualFullUrl, finalUrl, headers, cookies, isAuthEnabled, authScheme, expectedToken, expectedApiKey, requestBody]);
+  }, [method, activeVersionUrl, finalUrl, headers, cookies, isAuthEnabled, authScheme, expectedToken, expectedApiKey, requestBody]);
 
   const handleCopyCurl = useCallback(() => {
     const curl = generateCurlCommand();
@@ -709,7 +815,7 @@ function MainContent() {
             protocol={protocol} setProtocol={setProtocol}
             method={method} setMethod={setMethod}
             urlPath={urlPath} setUrlPath={handleUrlPathChange}
-            finalUrl={finalUrl} actualFullUrl={currentVersionData?.actualFullUrl || ''}
+            finalUrl={finalUrl} actualFullUrl={activeVersionUrl}
             copied={copied} copyToClipboard={copyToClipboard}
             onOpenCodeExport={() => setIsCodeExportOpen(true)}
             mutedTxt={mutedText} inp={inputClass} miniBtn={miniBtn} w={w}
@@ -877,7 +983,7 @@ function MainContent() {
             <div className="p-4 flex flex-col">
               <div className="flex items-center justify-between mb-3">
                 <span className={`text-xs ${sectionLabel}`}>🧪 cURL Command</span>
-                <button type="button" onClick={handleCopyCurl} disabled={!finalUrl && !currentVersionData?.actualFullUrl}
+                <button type="button" onClick={handleCopyCurl} disabled={!finalUrl && !activeVersionUrl}
                   className={btnPrimary}>
                   {copiedCurl ? (<span className="text-green-400 flex items-center gap-1">✓ Copied</span>) : 'Copy'}
                 </button>
@@ -885,7 +991,7 @@ function MainContent() {
               <pre className={`text-xs font-mono p-3 rounded flex-1 overflow-x-auto whitespace-pre-wrap break-all custom-scrollbar ${
                 w ? "bg-gray-50 border border-gray-200 text-gray-800" : "bg-zinc-900/60 border border-zinc-800 text-zinc-400"
               }`}>
-                {finalUrl || currentVersionData?.actualFullUrl
+                {finalUrl || activeVersionUrl
                   ? generateCurlCommand()
                   : <span className="text-amber-400 italic">💡 Fill in the API details to generate a test curl command.</span>}
               </pre>
@@ -994,10 +1100,16 @@ function MainContent() {
           <textarea
             value={geminiInput}
             onChange={(e) => setGeminiInput(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isAiLoading) {
+                e.preventDefault();
+                handleAskAi();
+              }
+            }}
             className={`w-full h-full px-4 pt-3 pb-12 resize-none outline-none text-sm block relative z-0 ${
               w ? "bg-white text-gray-800 placeholder-gray-400" : "bg-zinc-900 text-zinc-300 placeholder-zinc-500 border-0"
             }`}
-            placeholder="Ask MockAPI AI for API URL and request/response structure..."
+            placeholder="Describe endpoint URL, method, params or schema..."
             spellCheck="false"
           />
           <button
@@ -1026,7 +1138,7 @@ function MainContent() {
         isOpen={isCodeExportOpen}
         onClose={() => setIsCodeExportOpen(false)}
         endpointData={{
-          url: currentVersionData?.actualFullUrl || finalUrl,
+          url: activeVersionUrl || finalUrl,
           method,
           headers,
           queryParams,
@@ -1042,7 +1154,7 @@ function MainContent() {
         isOpen={isTesterOpen}
         onClose={() => setIsTesterOpen(false)}
         endpointData={{
-          url: currentVersionData?.actualFullUrl || finalUrl,
+          url: activeVersionUrl || finalUrl,
           method,
           headers,
           queryParams,

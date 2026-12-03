@@ -104,17 +104,20 @@ const aiWorker = new Worker(
 
     let prompt = `You are a world-class API architect and mock data specialist.
 
-**Task:** Design and construct a complete, production-grade mock API blueprint based on the user's requirements.
+**Task:** Design and construct a complete, production-grade mock API blueprint based on the user's URL description and requirements.
 
 **Requirements:**
 1. Output MUST be a **single valid JSON object** matching exactly these top-level fields:
    ${expectedFields.join(', ')}
-2. Ensure realistic, industry-standard values:
-   - "urlPath": clean RESTful path (e.g. /api/v1/users, /api/v1/orders/checkout).
+2. Parse any URL, path, method, path parameters, or query parameters from the prompt:
+   - "urlPath": clean RESTful path WITHOUT domain/scheme or query string (e.g. "api/v1/users/:userId" or "orders/:orderId/items"). Use ":paramName" syntax for path parameters.
+   - "pathParams": array of { "key": "paramName", "value": "sampleValue" } matching every ":paramName" in "urlPath".
+   - "queryParams": array of { "key": "paramName", "value": "sampleValue" } for any query string parameters.
    - "method": standard HTTP verb (GET, POST, PUT, DELETE, PATCH).
+   - "protocol": "http" or "https".
    - "statusCode": realistic HTTP code (200, 201, 204, etc.).
-   - "requestBody" and "responseBody": realistic mock objects with sample data (realistic names, ISO timestamps, UUIDs, numbers, booleans) - NOT abstract type strings.
-   - "headers": array of { "key": "Header-Name", "value": "Header-Value" }.
+   - "requestBody" and "responseBody": realistic mock objects with sample data (realistic names, ISO timestamps, UUIDs, numbers, booleans) or null for GET/DELETE requestBody.
+   - "headers" and "responseHeaders": arrays of { "key": "Header-Name", "value": "Header-Value" }.
 3. Do NOT include markdown code blocks, comments, or explanations. Only pure JSON.`;
 
     if (geminiInput && typeof geminiInput === 'string' && geminiInput.trim()) {

@@ -35,15 +35,6 @@ const TeamLatency = require('./models/TeamLatency');
 const importRoutes = require('./routes/importRoutes');
 
 const app = express();
-// Attach middleware for request tracing and deduplication
-app.use(requestId);
-app.use((req, res, next) => {
-  // Ensure Redis client is ready before applying deduplication
-  if (mainRedisClient) {
-    return deduplication(mainRedisClient)(req, res, next);
-  }
-  next();
-});
 const server = http.createServer(app);
 
 console.log('[Server] 🚀 Starting server...');
@@ -86,7 +77,7 @@ let pubClient, subClient;
 let mainRedisClient;
 let aiSubscriber, logSubscriber, historySubscriber;
 let latencyQueue, projectQueue, mockSyncQueue, openapiImportQueue;
-let heartbeatInterval, dataPollingInterval;
+let heartbeatInterval, guestSweepInterval;
 
 // -----------------------------------------------------------------
 //  HELPER: aggregateAllLatencies
@@ -180,7 +171,8 @@ const startServer = async () => {
           return;
         }
         const eventName = channel.replace('ws:ai:', '');
-        io.to(`user:${userId}`).emit(`ai:${eventName}`, { jobId, ...payload });
+        // Emit via io.local so each pod delivers only to its own local sockets (prevents N-pod duplication)
+        io.local.to(`user:${userId}`).emit(`ai:${eventName}`, { jobId, ...payload });
       } catch (err) {
         console.error('[AI Pub/Sub] Failed to parse message:', err.message);
       }
@@ -197,24 +189,27 @@ const startServer = async () => {
     logSubscriber = mainRedisClient.duplicate();
     await logSubscriber.connect();
 
-    logSubscriber.subscribe('ws:new_api_log', (message) => {
+    logSubscriber.subscribe('ws:new_api_log', async (message) => {
       try {
         const logData = JSON.parse(message);
         const targetProjectId = logData.projectId || logData.project_id;
         if (targetProjectId) {
-          io.to(targetProjectId).emit('new_api_log', logData);
+          io.local.to(targetProjectId).emit('new_api_log', logData);
         } else {
-          io.emit('new_api_log', logData);
+          io.local.emit('new_api_log', logData);
         }
 
-        // Invalidate cached latency-stats for this project so fresh data is immediately available
+        // Non-blocking scan & invalidate cached latency-stats for this project
         if (targetProjectId && mainRedisClient && mainRedisClient.isOpen) {
-          const pattern = `latStats:${targetProjectId}:*`;
-          mainRedisClient.keys(pattern).then((keys) => {
-            if (keys && keys.length > 0) {
-              mainRedisClient.del(keys).catch(() => {});
+          try {
+            const keysToDel = [];
+            for await (const k of mainRedisClient.scanIterator({ MATCH: `latStats:${targetProjectId}:*`, COUNT: 100 })) {
+              keysToDel.push(k);
             }
-          }).catch(() => {});
+            if (keysToDel.length > 0) {
+              await mainRedisClient.del(keysToDel).catch(() => {});
+            }
+          } catch (_) {}
         }
       } catch (err) {
         console.error('[Log Pub/Sub] Failed to parse log message:', err.message);
@@ -236,10 +231,20 @@ const startServer = async () => {
       try {
         const { projectId } = JSON.parse(message);
         if (projectId) {
-          io.to(projectId).emit('api_history_update', { projectId });
+          io.local.to(projectId).emit('api_history_update', { projectId });
         }
       } catch (err) {
         console.error('[History Pub/Sub] Failed to parse message:', err.message);
+      }
+    });
+    historySubscriber.subscribe('user_notification', (message) => {
+      try {
+        const { room, event, data } = JSON.parse(message);
+        if (room && event) {
+          io.local.to(room).emit(event, data);
+        }
+      } catch (err) {
+        console.error('[Notification Pub/Sub] Failed to parse message:', err.message);
       }
     });
     historySubscriber.on('error', (err) => console.error('[History Pub/Sub] Redis error:', err.message));
@@ -290,12 +295,25 @@ const startServer = async () => {
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Cookie', 'X-Requested-With', 'Accept', 'x-guest-token', 'x-auth-token'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'Cookie',
+      'X-Requested-With',
+      'Accept',
+      'x-guest-token',
+      'x-auth-token',
+      'X-Request-Id',
+      'Idempotency-Key',
+      'X-Idempotency-Key',
+    ],
   }));
 
+  app.use(requestId);
   app.use(express.json());
   app.use(express.text({ type: ['text/*', 'application/json'] }));
   app.use(cookieParser());
+  app.use(deduplication(() => mainRedisClient));
   app.use((req, res, next) => { req.io = io; next(); });
 
   // ---------- XSS sanitization ----------
@@ -457,110 +475,107 @@ const startServer = async () => {
 
   // ---- LATENCY REPORT ----
   app.post('/api/latency-report', authenticateToken, async (req, res) => {
-    console.log(`[API] POST /api/latency-report (user: ${req.user.username})`, req.body);
     try {
-      const { project_id, rtts } = req.body;
-      if (!project_id) {
-        console.warn('[API] Missing project_id in latency-report');
-        return res.status(400).json({ error: 'Missing project_id' });
-      }
+      const { project_id, rtts } = req.body || {};
 
       let avgRtt;
       if (Array.isArray(rtts) && rtts.length > 0) {
-        const sum = rtts.reduce((a, b) => a + b, 0);
+        const sum = rtts.reduce((a, b) => a + Number(b || 0), 0);
         avgRtt = Math.round(sum / rtts.length);
-      } else if (typeof rtts === 'number') {
-        avgRtt = Math.round(rtts);
+      } else if (typeof rtts === 'number' && Number.isFinite(rtts)) {
+        avgRtt = Math.max(0, Math.round(rtts));
       } else {
-        console.warn('[API] Invalid rtts format:', rtts);
         return res.status(400).json({ error: 'Invalid rtts, expected array or number' });
       }
-      console.log(`[API] Computed avgRtt: ${avgRtt}ms`);
 
       const username = req.user.username;
 
-      // 1. Update User's latency field
-      console.log(`[DB] Updating user ${username} latency to ${avgRtt}`);
-      const user = await User.findOneAndUpdate(
+      // 1. Always update User's baseline latency field & Redis baseline
+      await User.findOneAndUpdate(
         { username },
         { latency: avgRtt },
         { new: true }
       );
-      if (!user) {
-        console.warn(`[DB] User ${username} not found`);
+      if (mainRedisClient && mainRedisClient.isOpen) {
+        await mainRedisClient.setEx(`user:baseline_latency:${username}`, 3600, String(avgRtt)).catch(() => {});
+        await mainRedisClient.del(`dashboard:${username}`).catch(() => {});
+      }
+
+      // Resolve target projects: explicit project_id, or all user projects for baseline sync on login/guest
+      let targetProjectIds = [];
+      if (project_id) {
+        targetProjectIds = [project_id];
       } else {
-        console.log(`[DB] User ${username} updated`);
+        const userProjects = await Project.find({
+          $or: [{ username }, { members: username }],
+        }).select('id').lean();
+        targetProjectIds = userProjects.map((p) => p.id);
       }
 
-      // 2. Update or create TeamLatency
-      console.log(`[DB] Updating TeamLatency for ${username} in project ${project_id}`);
-      let teamLat = await TeamLatency.findOne({ project_id, username });
-      if (teamLat) {
-        const total = teamLat.averageRtt * teamLat.sampleCount + avgRtt;
-        teamLat.sampleCount += 1;
-        teamLat.averageRtt = Math.round(total / teamLat.sampleCount);
-        await teamLat.save();
-        console.log(`[DB] TeamLatency updated: avg=${teamLat.averageRtt}, samples=${teamLat.sampleCount}`);
-      } else {
-        teamLat = await TeamLatency.create({
-          project_id,
-          username,
-          averageRtt: avgRtt,
-          sampleCount: 1,
-        });
-        console.log(`[DB] TeamLatency created: avg=${avgRtt}`);
-      }
+      let lastTeamLatency = avgRtt;
+      let lastProjectAvg = avgRtt;
 
-      // 3. Recalculate global ProjectLatency
-      console.log(`[DB] Recalculating ProjectLatency for project ${project_id}`);
-      const allTeamLatencies = await TeamLatency.find({ project_id });
-      let projectAvg = null;
-      if (allTeamLatencies.length > 0) {
-        const total = allTeamLatencies.reduce((sum, doc) => sum + doc.averageRtt, 0);
-        projectAvg = Math.round(total / allTeamLatencies.length);
-        console.log(`[DB] ProjectLatency computed: ${projectAvg}ms from ${allTeamLatencies.length} members`);
-
-        await ProjectLatency.findOneAndUpdate(
-          { project_id },
-          {
-            averageRtt: projectAvg,
-            sampleCount: allTeamLatencies.length,
-          },
-          { upsert: true, new: true }
-        );
-      }
-
-      // Send the PROJECT AVERAGE to BullMQ for OpenResty
-      if (projectAvg !== null && projectAvg > 0) {
-        try {
-          await latencyQueue.add('update-project-avg', {
-            project_id,
-            averageRtt: projectAvg,
+      for (const pid of targetProjectIds) {
+        let teamLat = await TeamLatency.findOne({ project_id: pid, username });
+        if (teamLat) {
+          const total = teamLat.averageRtt * teamLat.sampleCount + avgRtt;
+          teamLat.sampleCount += 1;
+          teamLat.averageRtt = Math.round(total / teamLat.sampleCount);
+          await teamLat.save();
+        } else {
+          teamLat = await TeamLatency.create({
+            project_id: pid,
+            username,
+            averageRtt: avgRtt,
+            sampleCount: 1,
           });
-          console.log(`[Queue] ✅ Enqueued project average for ${project_id}: ${projectAvg}ms`);
-        } catch (err) {
-          console.error('[Queue] Failed to enqueue project average:', err);
+        }
+        lastTeamLatency = teamLat.averageRtt;
+
+        const allTeamLatencies = await TeamLatency.find({ project_id: pid }).select('averageRtt').lean();
+        let projectAvg = avgRtt;
+        if (allTeamLatencies.length > 0) {
+          const total = allTeamLatencies.reduce((sum, doc) => sum + doc.averageRtt, 0);
+          projectAvg = Math.round(total / allTeamLatencies.length);
+
+          await ProjectLatency.findOneAndUpdate(
+            { project_id: pid },
+            {
+              averageRtt: projectAvg,
+              sampleCount: allTeamLatencies.length,
+            },
+            { upsert: true, new: true }
+          );
+        }
+        lastProjectAvg = projectAvg;
+
+        if (mainRedisClient && mainRedisClient.isOpen) {
+          await mainRedisClient.setEx(`user:latency:${pid}:${username}`, 3600, String(avgRtt)).catch(() => {});
+        }
+
+        if (latencyQueue && projectAvg >= 0) {
+          latencyQueue.add('update-project-avg', {
+            project_id: pid,
+            averageRtt: projectAvg,
+          }).catch(() => {});
+          latencyQueue.add('store-member-latency', {
+            project_id: pid,
+            username,
+            rtt: avgRtt,
+          }).catch(() => {});
         }
       }
 
-      // Enqueue per-user job
-      console.log(`[Queue] Adding latency job to bullmq-latency-store for ${username}`);
-      latencyQueue.add('store-member-latency', {
-        project_id,
-        username,
-        rtt: avgRtt,
-      }).catch(err => console.error('[Queue] Failed to add latency job:', err));
-
-      res.json({
+      return res.json({
         success: true,
         userLatency: avgRtt,
-        teamLatency: teamLat.averageRtt,
-        projectAverage: projectAvg,
+        teamLatency: lastTeamLatency,
+        projectAverage: lastProjectAvg,
+        syncedProjects: targetProjectIds.length,
       });
-
     } catch (err) {
       console.error('[API] Error in latency-report:', err);
-      res.status(500).json({ error: 'Failed to save latency report' });
+      return res.status(500).json({ error: 'Failed to save latency report' });
     }
   });
 
@@ -608,22 +623,33 @@ const startServer = async () => {
       }).lean();
       const historyMap = new Map(histories.map(h => [h.projectID, h]));
 
-      const rttKeys = projectIds.map(id => `latency:${id}:${username}`);
+      const rttKeys = projectIds.map(id => `user:latency:${id}:${username}`);
       const networkRttMap = new Map();
+      let baselineRtt = null;
       if (mainRedisClient && mainRedisClient.isOpen) {
         try {
-          console.log(`[Redis] Fetching RTT for keys: ${rttKeys.join(', ')}`);
-          const pipeline = mainRedisClient.multi();
-          rttKeys.forEach(key => pipeline.get(key));
-          const rttResults = await pipeline.exec();
+          const [rttValues, baselineVal] = await Promise.all([
+            rttKeys.length > 0 ? mainRedisClient.mGet(rttKeys) : Promise.resolve([]),
+            mainRedisClient.get(`user:baseline_latency:${username}`),
+          ]);
+          if (baselineVal !== null && baselineVal !== undefined) {
+            const parsedBase = parseInt(baselineVal, 10);
+            if (Number.isFinite(parsedBase)) baselineRtt = parsedBase;
+          }
           projectIds.forEach((id, idx) => {
-            const val = rttResults[idx]?.[1];
-            if (val) {
-              networkRttMap.set(id, parseInt(val, 10));
-              console.log(`[Redis] RTT for ${id}: ${val}ms`);
+            const val = Array.isArray(rttValues) ? rttValues[idx] : null;
+            if (val !== null && val !== undefined) {
+              const parsed = parseInt(val, 10);
+              if (Number.isFinite(parsed)) networkRttMap.set(id, parsed);
             }
           });
         } catch (_) {}
+      }
+      if (baselineRtt === null) {
+        const userDoc = await User.findOne({ username }).select('latency').lean();
+        if (userDoc && typeof userDoc.latency === 'number' && userDoc.latency > 0) {
+          baselineRtt = userDoc.latency;
+        }
       }
 
       let latStatsMap = new Map();
@@ -635,8 +661,8 @@ const startServer = async () => {
 
       const enriched = projects.map(project => {
         const rttDoc = latencyMap.get(project.id);
-        const projectRtt = rttDoc ? rttDoc.averageRtt : null;
-        const userRtt = networkRttMap.get(project.id) ?? null;
+        const projectRtt = rttDoc ? rttDoc.averageRtt : baselineRtt;
+        const userRtt = networkRttMap.get(project.id) ?? baselineRtt ?? null;
 
         const history = historyMap.get(project.id);
         const endpoints = history ? history.endpoints : [];
@@ -785,97 +811,70 @@ const startServer = async () => {
   // ================================================================
   // SOCKET.IO EVENTS
   // ================================================================
-  let lastCheckedTime = new Date();
-
   io.engine.on('connection_error', (err) => {
     console.error('[Socket] Handshake error:', err.message, err.context);
   });
 
   io.on('connection', (socket) => {
-    console.log(`[Socket] Client connected: ${socket.id}`);
     socket.on('join_room', (roomName) => {
       if (roomName && typeof roomName === 'string') {
         socket.join(roomName);
-        console.log(`[Socket] ${socket.id} joined room ${roomName}`);
+      }
+    });
+
+    socket.on('leave_room', (roomName) => {
+      if (roomName && typeof roomName === 'string') {
+        socket.leave(roomName);
       }
     });
 
     socket.on('join_project', async (projectId) => {
-      if (!projectId) return;
+      if (!projectId || typeof projectId !== 'string') return;
       socket.join(projectId);
-      console.log(`[Socket] ${socket.id} joined project room ${projectId}`);
       try {
         const cacheKey = `initial_logs:${projectId}`;
         let logs = null;
-        if (pubClient) {
-          const cached = await pubClient.get(cacheKey);
+        const cacheClient = mainRedisClient && mainRedisClient.isOpen ? mainRedisClient : pubClient;
+        if (cacheClient && cacheClient.isOpen) {
+          const cached = await cacheClient.get(cacheKey).catch(() => null);
           if (cached) logs = JSON.parse(cached);
-          console.log(`[Socket] ${cached ? 'Cache hit' : 'Cache miss'} for ${cacheKey}`);
         }
         if (!logs) {
           logs = await SystemEventLog.find({ projectId })
             .sort({ createdAt: -1 })
-            .limit(50);
-          console.log(`[Socket] Fetched ${logs.length} logs from DB`);
-          if (pubClient) {
-            await pubClient.setEx(cacheKey, 30, JSON.stringify(logs));
+            .limit(50)
+            .lean();
+          if (cacheClient && cacheClient.isOpen) {
+            await cacheClient.setEx(cacheKey, 15, JSON.stringify(logs)).catch(() => {});
           }
         }
         socket.emit('initial_logs', logs);
       } catch (err) {
-        console.error('[Socket] Error fetching logs:', err);
+        console.error('[Socket] Error fetching logs:', err.message);
         socket.emit('initial_logs', []);
       }
     });
 
     socket.on('leave_project', (projectId) => {
-      if (projectId) {
+      if (projectId && typeof projectId === 'string') {
         socket.leave(projectId);
-        console.log(`[Socket] ${socket.id} left project room ${projectId}`);
       }
     });
 
-    
-    socket.on('disconnect', () => {
-      console.log(`[Socket] Client disconnected: ${socket.id}`);
-    });
+    socket.on('disconnect', () => {});
   });
 
   const HEARTBEAT_INTERVAL = parseInt(process.env.HEARTBEAT_INTERVAL, 10) || 60000;
   heartbeatInterval = setInterval(() => {
-    io.emit('heartbeat', { timestamp: Date.now() });
+    io.local.emit('heartbeat', { timestamp: Date.now() });
   }, HEARTBEAT_INTERVAL);
   console.log(`[Socket] Heartbeat interval set to ${HEARTBEAT_INTERVAL}ms`);
 
   // Background sweep for abandoned guest accounts
   const GUEST_SWEEP_INTERVAL = 15 * 60 * 1000; // 15 minutes
-  setInterval(sweepStaleGuestAccounts, GUEST_SWEEP_INTERVAL);
+  guestSweepInterval = setInterval(sweepStaleGuestAccounts, GUEST_SWEEP_INTERVAL);
   sweepStaleGuestAccounts().catch(e => console.warn('[guestCleanup] Initial sweep error:', e.message));
   console.log('[Server] ✅ Background guest cleanup scheduled');
-
-  const LOG_POLLING_INTERVAL = parseInt(process.env.LOG_POLLING_INTERVAL, 10) || 30000;
-  dataPollingInterval = setInterval(async () => {
-    const now = new Date();
-    try {
-      const newLogs = await SystemEventLog.find({ createdAt: { $gt: lastCheckedTime } })
-        .sort({ createdAt: 1 });
-      if (newLogs.length) {
-        console.log(`[Socket] Polling found ${newLogs.length} new logs`);
-        const logsByProject = {};
-        newLogs.forEach(log => {
-          if (!logsByProject[log.projectId]) logsByProject[log.projectId] = [];
-          logsByProject[log.projectId].push(log);
-        });
-        for (const [projectId, logs] of Object.entries(logsByProject)) {
-          logs.forEach(singleLog => io.to(projectId).emit('new_api_log', singleLog));
-        }
-      }
-      lastCheckedTime = now;
-    } catch (err) {
-      console.error('[Socket] Polling error:', err.message);
-    }
-  }, LOG_POLLING_INTERVAL);
-  console.log(`[Socket] Log polling interval set to ${LOG_POLLING_INTERVAL}ms`);
 
   // ================================================================
   // GRACEFUL SHUTDOWN
@@ -883,7 +882,7 @@ const startServer = async () => {
   const gracefulShutdown = async () => {
     console.log('[Server] 🔴 Shutting down gracefully...');
     if (heartbeatInterval) clearInterval(heartbeatInterval);
-    if (dataPollingInterval) clearInterval(dataPollingInterval);
+    if (guestSweepInterval) clearInterval(guestSweepInterval);
 
     console.log('[Queue] Closing queues...');
     if (latencyQueue) await latencyQueue.close().catch(() => {});

@@ -154,7 +154,15 @@ const importWorker = new Worker(
       await SystemEventLog.insertMany(systemLogs, { ordered: false }).catch(() => {});
     }
 
-    // Broadcast Real-Time Update
+    // Invalidate caches & Broadcast Real-Time Update
+    await externalRedis.del(
+      `api_history:${finalProjectId}:${username}`,
+      `api_history:${finalProjectId}`,
+      `initial_logs:${finalProjectId}`,
+      `user:projects:${username}`,
+      `user_apis:${username}`,
+      `dashboard:${username}`
+    ).catch(() => {});
     await externalRedis.publish('api_history_update', JSON.stringify({ projectId: finalProjectId })).catch(() => {});
 
     await job.updateProgress(80);

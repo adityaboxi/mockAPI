@@ -228,6 +228,18 @@ async function importOpenApi(req, res) {
     try {
       const client = await connectRedis();
       if (client.isOpen) {
+        const keysToDel = [
+          `api_history:${finalProjectId}:${username}`,
+          `api_history:${finalProjectId}`,
+          `initial_logs:${finalProjectId}`,
+          `user:projects:${username}`,
+          `user_apis:${username}`,
+          `dashboard:${username}`,
+        ];
+        for (const m of existingProject.members || []) {
+          keysToDel.push(`api_history:${finalProjectId}:${m}`, `user:projects:${m}`, `user_apis:${m}`, `dashboard:${m}`);
+        }
+        await client.del(keysToDel).catch(() => {});
         await client.publish('api_history_update', JSON.stringify({ projectId: finalProjectId }));
       }
     } catch (_) {}

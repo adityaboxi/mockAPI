@@ -6,6 +6,7 @@ import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import { useToast } from "../context/ToastContext";
 import { apiClient } from "../services/apiClient";
+import LatencyModal from "../components/LatencyModal";
 
 function Login() {
   const navigate = useNavigate();
@@ -16,6 +17,7 @@ function Login() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [showLatencyModal, setShowLatencyModal] = useState(false);
 
   const isWhiteTheme = theme === "white";
 
@@ -54,7 +56,7 @@ function Login() {
         login(userData);
 
         showSuccess(`Welcome back, @${cleanUsername}!`);
-        navigate("/");
+        setShowLatencyModal(true);
       } else {
         showError(result?.error || "Invalid username or password");
       }
@@ -63,7 +65,7 @@ function Login() {
     } finally {
       setIsLoading(false);
     }
-  }, [username, password, login, navigate, showError, showSuccess, showWarning]);
+  }, [username, password, login, showError, showSuccess, showWarning]);
 
   const handleGuestLogin = useCallback(async () => {
     if (isLoading) return;
@@ -72,15 +74,20 @@ function Login() {
     try {
       const res = await apiClient.post("/api/guest-session");
       const guestUser = res?.user || { username: "Guest", role: "guest", subscribe: false };
-      login(guestUser);
+      login(guestUser, res?.token);
       showSuccess("Signed in as Guest");
-      navigate("/");
+      setShowLatencyModal(true);
     } catch (err) {
       showError(err?.message || "Failed to create guest session");
     } finally {
       setIsLoading(false);
     }
-  }, [isLoading, login, navigate, showError, showSuccess]);
+  }, [isLoading, login, showError, showSuccess]);
+
+  const handleLatencyDone = useCallback(() => {
+    setShowLatencyModal(false);
+    navigate("/");
+  }, [navigate]);
 
   // ─── Theme-aware styles ──────────────────────────────────────────
   const pageBg = isWhiteTheme ? "bg-gray-50" : "bg-zinc-950";
@@ -229,6 +236,8 @@ function Login() {
           <span>Secure • Encrypted</span>
         </div>
       </div>
+
+      <LatencyModal isOpen={showLatencyModal} onComplete={handleLatencyDone} />
     </div>
   );
 }
