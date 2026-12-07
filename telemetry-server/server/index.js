@@ -560,7 +560,8 @@ app.get('/traces', requireAuth, (req, res) => {
 });
 
 // ─── Metrics Broadcast Interval ──────────────────────────────
-setInterval(() => {
+let dockerPollInterval = null;
+const metricsBroadcastInterval = setInterval(() => {
   broadcastMetrics();
 }, 2000);
 
@@ -625,8 +626,11 @@ io.on('connection', (socket) => {
 // ─── Graceful Shutdown ────────────────────────────────────────
 async function shutdown() {
   console.log('\n[Telemetry Server] Shutting down gracefully...');
+  if (dockerPollInterval) clearInterval(dockerPollInterval);
+  if (metricsBroadcastInterval) clearInterval(metricsBroadcastInterval);
   try {
     if (redisClient.isOpen) await redisClient.quit();
+    if (io) io.close();
     server.close(() => {
       console.log('[Telemetry Server] Closed HTTP listeners');
       process.exit(0);
@@ -660,7 +664,7 @@ async function startServer() {
       // Immediate initial poll
       pollRealDockerMetrics();
       // Regular 2.5s polling loop for live CPU and Memory utilization
-      setInterval(pollRealDockerMetrics, 2500);
+      dockerPollInterval = setInterval(pollRealDockerMetrics, 2500);
     });
   } catch (err) {
     console.error('[Telemetry Server] Startup failure:', err.message);

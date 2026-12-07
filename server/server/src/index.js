@@ -77,6 +77,7 @@ let pubClient, subClient;
 let mainRedisClient;
 let aiSubscriber, logSubscriber, historySubscriber;
 let latencyQueue, projectQueue, mockSyncQueue, openapiImportQueue;
+let emailQueue, emailWorker, aiQueue;
 let heartbeatInterval, guestSweepInterval;
 
 // -----------------------------------------------------------------
@@ -267,11 +268,12 @@ const startServer = async () => {
   projectQueue = require('./queues/projectQueue');
   mockSyncQueue = require('./queues/mockSyncQueue');
   openapiImportQueue = require('./queues/importQueue');
+  aiQueue = require('./queues/aiQueue');
 
   console.log('[Queue] ✅ Queues initialized');
 
   // Load email worker
-  require('./queues/emailQueue');
+  ({ emailQueue, emailWorker } = require('./queues/emailQueue'));
   console.log('[Queue] ✅ Email worker loaded');
 
   // ---------- CORS ---------------
@@ -352,7 +354,7 @@ const startServer = async () => {
   app.get('/api/csrf-token', (req, res) => {
     res.json({ csrfToken: generateToken(req, res) });
   });
-  app.get(['/health', '/api/health'], (req, res) => {
+  app.get(['/', '/health', '/api/health'], (req, res) => {
     res.status(200).json({ status: 'ok', uptime: process.uptime(), timestamp: new Date().toISOString() });
   });
 
@@ -885,6 +887,9 @@ const startServer = async () => {
     if (guestSweepInterval) clearInterval(guestSweepInterval);
 
     console.log('[Queue] Closing queues...');
+    if (emailWorker) await emailWorker.close().catch(() => {});
+    if (emailQueue) await emailQueue.close().catch(() => {});
+    if (aiQueue) await aiQueue.close().catch(() => {});
     if (latencyQueue) await latencyQueue.close().catch(() => {});
     if (projectQueue) await projectQueue.close().catch(() => {});
     if (mockSyncQueue) await mockSyncQueue.close().catch(() => {});

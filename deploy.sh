@@ -46,7 +46,7 @@ setup_health_monitor() {
 # /usr/local/bin/health-monitor.sh
 declare -A HEALTH_URLS=(
   ["telemetry-server"]="http://localhost:3003/health"
-  ["mockapi-nginx"]="http://localhost:8081"
+  ["mockapi-nginx"]="http://localhost:8081/health"
   ["openresty"]="http://localhost:8080"
   ["mockapi-client"]="http://localhost:8082"
 )
@@ -208,7 +208,7 @@ if [ "$DEPLOY_DOMAIN" = "true" ]; then
 fi
 
 if [ "$DEPLOY_SERVER" = "true" ]; then
-  wait_for_health "mockapi-nginx" "http://localhost:8081" || exit 1
+  wait_for_health "mockapi-nginx" "http://localhost:8081/health" || exit 1
 fi
 
 if [ "$DEPLOY_MOCK" = "true" ]; then

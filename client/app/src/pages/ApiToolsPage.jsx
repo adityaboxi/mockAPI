@@ -7,7 +7,7 @@ import NetworkTest from './NetworkTest';
 import OpenApi from './OpenApi';
 
 // ---------- Helper functions (persist width) ----------
-const getStoredWidth = (key, fallback = 50) => {
+const getStoredWidth = (key, fallback = 61.8) => {
   try {
     const stored = localStorage.getItem(key);
     return stored ? parseFloat(stored) : fallback;
@@ -44,7 +44,7 @@ function ApiToolsPage() {
   // ---- Split pane state ----
   const containerRef = useRef(null);
   const [leftWidth, setLeftWidth] = useState(() => {
-    return getStoredWidth('apiToolsLeftWidth', 50);
+    return getStoredWidth('apiToolsLeftWidth', 61.8);
   });
   const [isDragging, setIsDragging] = useState(false);
   const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 768 : false));
@@ -74,7 +74,7 @@ function ApiToolsPage() {
     if (mobile) {
       setLeftWidth(100);
     } else {
-      const stored = getStoredWidth('apiToolsLeftWidth', 50);
+      const stored = getStoredWidth('apiToolsLeftWidth', 61.8);
       setLeftWidth(stored);
     }
   }, []);
@@ -159,7 +159,7 @@ function ApiToolsPage() {
 
   // ---- Double-click & Keyboard to reset or adjust ----
   const handleDividerDoubleClick = useCallback(() => {
-    const newWidth = 50;
+    const newWidth = 61.8;
     setLeftWidth(newWidth);
     setStoredWidth('apiToolsLeftWidth', newWidth);
   }, []);

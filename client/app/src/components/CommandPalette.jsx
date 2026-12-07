@@ -91,15 +91,6 @@ const CommandPalette = ({ onNewAPI, onOpenTester, onOpenCodeExport }) => {
     }
 
     items.push({
-      id: 'action-import-openapi',
-      category: 'Actions',
-      icon: '📄',
-      title: 'Import OpenAPI / Swagger Spec',
-      subtitle: 'Upload and convert JSON/YAML specifications',
-      perform: () => navigate('/tools'),
-    });
-
-    items.push({
       id: 'action-dashboard',
       category: 'Actions',
       icon: '📊',
@@ -112,8 +103,8 @@ const CommandPalette = ({ onNewAPI, onOpenTester, onOpenCodeExport }) => {
       id: 'action-tools',
       category: 'Actions',
       icon: '🛠️',
-      title: 'Open API Engineering Tools',
-      subtitle: 'Access network latency diagnostic and schema parsers',
+      title: 'Open API Tools & OpenAPI Importer',
+      subtitle: 'Import specs, inspect schemas, and run latency tests',
       perform: () => navigate('/tools'),
     });
 

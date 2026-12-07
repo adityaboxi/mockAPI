@@ -2,57 +2,27 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
-import { useSubscription } from "../context/SubscriptionContext";
 import { useToast } from "../context/ToastContext";
 import { useNavigate } from "react-router-dom";
 import { useSocket } from "../context/SocketContext";
 import { apiClient } from "../services/apiClient";
-import PlanBadge from "../components/PlanBadge";
+import { acquireRoom, releaseRoom, acquireProject, releaseProject } from "../socket";
 
 function ManageAccount() {
   const { theme } = useTheme();
   const { user } = useAuth();
-  const { openSubscribeModal } = useSubscription();
   const socket = useSocket();
   const navigate = useNavigate();
   const { showSuccess, showError, showWarning } = useToast();
   const w = theme === "white";
   const isAuthenticated = user && user.role !== "guest";
 
-  const [isSubscribing, setIsSubscribing] = useState(false);
   const [receivedRequests, setReceivedRequests] = useState([]);
   const [sentRequests, setSentRequests] = useState([]);
   const [userProjects, setUserProjects] = useState([]);
   const [loading, setLoading] = useState(true);
   const [processingIds, setProcessingIds] = useState(() => new Set());
   const userProjectsRef = useRef([]);
-  const joinedRooms = useRef(new Set());
-
-  const handleToggleSubscription = async () => {
-    if (isSubscribing) return;
-    setIsSubscribing(true);
-    try {
-      if (user?.subscribe) {
-        const res = await unsubscribeUser();
-        if (res.success) {
-          showSuccess("Subscription downgraded to Free Tier.");
-        } else {
-          showError(res.error || "Failed to update subscription");
-        }
-      } else {
-        const res = await subscribeUser();
-        if (res.success) {
-          showSuccess("✨ Successfully upgraded to Pro Plan (Simulated)!");
-        } else {
-          showError(res.error || "Failed to activate subscription");
-        }
-      }
-    } catch (err) {
-      showError(err.message || "Failed to process subscription");
-    } finally {
-      setIsSubscribing(false);
-    }
-  };
 
   const REQUESTS_RECEIVED_URL = import.meta.env.VITE_API_URL_REQUESTS_RECEIVED || '/api/requests/received';
   const REQUESTS_SENT_URL = import.meta.env.VITE_API_URL_REQUESTS_SENT || '/api/requests/sent';
@@ -91,15 +61,14 @@ function ManageAccount() {
     }
   }, [REQUESTS_RECEIVED_URL, REQUESTS_SENT_URL, USER_APIS_URL]);
 
-  // Join project rooms when projects load
+  // Join project rooms with ref-counted cleanup
   useEffect(() => {
     if (!socket) return;
-    userProjects.forEach((project) => {
-      if (project.projectId && !joinedRooms.current.has(project.projectId)) {
-        socket.emit("join_project", project.projectId);
-        joinedRooms.current.add(project.projectId);
-      }
-    });
+    const projectIds = userProjects.map((p) => p.projectId).filter(Boolean);
+    projectIds.forEach((id) => acquireProject(id));
+    return () => {
+      projectIds.forEach((id) => releaseProject(id));
+    };
   }, [userProjects, socket]);
 
   // Socket event listeners and initial fetch
@@ -112,11 +81,8 @@ function ManageAccount() {
 
     fetchSettingsData();
 
-    const userRoom = `user_${user?.username}`;
-    if (!joinedRooms.current.has(userRoom)) {
-      socket.emit("join_room", userRoom);
-      joinedRooms.current.add(userRoom);
-    }
+    const userRoom = user?.username ? `user_${user.username}` : null;
+    if (userRoom) acquireRoom(userRoom);
 
     const handleIncomingJoinRequest = (data) => {
       setReceivedRequests((prev) => {
@@ -153,6 +119,7 @@ function ManageAccount() {
     socket.on("join_request_approved", handleJoinRequestApproved);
 
     return () => {
+      if (userRoom) releaseRoom(userRoom);
       socket.off("incoming_join_request", handleIncomingJoinRequest);
       socket.off("join_request_revoked", handleJoinRequestRevoked);
       socket.off("join_request_approved", handleJoinRequestApproved);
@@ -302,37 +269,6 @@ function ManageAccount() {
 
       {/* Main content */}
       <main className="flex-1 w-full max-w-5xl mx-auto p-6 space-y-8 custom-scrollbar">
-        {/* Subscription Plan Overview */}
-        <div className={`p-5 rounded-2xl border shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${cardBg}`}>
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex items-center gap-2.5">
-              <span className="text-xs font-bold uppercase tracking-wider text-blue-500">Plan Tier</span>
-              <PlanBadge />
-            </div>
-            <p className={`text-xs ${textMuted}`}>
-              {user?.subscribe
-                ? "You have full access to 5 Workspaces, 30 Endpoints, 20 Versions, Unlimited AI Blueprints & High-Priority Mock Containers."
-                : "Free tier is limited to 2 Workspaces, 10 Endpoints, and 10 Versions. Upgrade to unlock the full developer suite."}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => openSubscribeModal(user?.subscribe ? "cancel_confirm" : "payment")}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all shadow-md flex items-center gap-2 shrink-0 ${
-              user?.subscribe
-                ? "bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700"
-                : "bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-blue-500/25"
-            } active:scale-95`}
-          >
-            {user?.subscribe ? (
-              <span>Manage / Downgrade</span>
-            ) : (
-              <span>✨ Upgrade to Pro</span>
-            )}
-          </button>
-        </div>
-
         {/* Received & Sent requests */}
         <div className="flex flex-col md:grid md:grid-cols-2 gap-6 min-h-0">
           {/* Received */}

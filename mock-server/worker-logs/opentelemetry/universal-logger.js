@@ -42,6 +42,7 @@ function flushLogs() {
 
 // ---------- 4. START FLUSH TIMER ----------
 flushTimer = setInterval(flushLogs, BATCH_INTERVAL);
+if (typeof flushTimer.unref === 'function') flushTimer.unref();
 
 // ---------- 5. CORE sendLog FUNCTION ----------
 function sendLog(levelOrObject, messageOrExtra, extraData) {
@@ -136,13 +137,16 @@ console.error = function (...args) {
 module.exports = { sendLog };
 
 function cleanupAndFlush() {
-  if (flushTimer) clearInterval(flushTimer);
+  if (flushTimer) {
+    clearInterval(flushTimer);
+    flushTimer = null;
+  }
   flushLogs();
 }
 
 process.on('beforeExit', cleanupAndFlush);
-process.on('SIGTERM', () => { cleanupAndFlush(); process.exit(0); });
-process.on('SIGINT', () => { cleanupAndFlush(); process.exit(0); });
+process.on('SIGTERM', cleanupAndFlush);
+process.on('SIGINT', cleanupAndFlush);
 
 // Initial boot confirmation
 originalLog(`[Universal-Logger] ✅ Loaded for ${CONTAINER_NAME} -> ${LOG_SERVER_URL}`);

@@ -308,10 +308,10 @@ function Home() {
 
       {/* ─── Work Canvas ─── */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        {/* Left Workspaces Drawer (260px) */}
+        {/* Left Workspaces Drawer (224px) */}
         <aside
           className={`transition-all duration-300 ease-in-out overflow-hidden flex shrink-0 border-r ${borderColor} ${
-            isProjectListOpen ? "w-64" : "w-0 border-r-0"
+            isProjectListOpen ? "w-[224px]" : "w-0 border-r-0"
           }`}
         >
           <ProjectList user={user} onProjectSelect={handleProjectSelect} theme={theme} />
@@ -322,13 +322,13 @@ function Home() {
           <MainContent projectId={currentProjectId} />
         </main>
 
-        {/* Right API Version History Panel (320px) */}
+        {/* Right API Version History Panel */}
         <ApiHistory isApiHistoryOpen={isApiHistoryOpen} projectId={currentProjectId} />
 
         {/* Real-time Socket API Telemetry Stream */}
         <aside
           className={`transition-all duration-300 ease-in-out overflow-hidden flex shrink-0 border-l ${borderColor} ${
-            isApiLogOpen ? "w-56" : "w-0 border-l-0"
+            isApiLogOpen ? "w-[200px]" : "w-0 border-l-0"
           }`}
         >
           <ApiLog projectId={currentProjectId} />

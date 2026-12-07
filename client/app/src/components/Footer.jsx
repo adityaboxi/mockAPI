@@ -64,14 +64,6 @@ const Footer = () => {
         >
           Terms of Service
         </button>
-        <span className={divider}>•</span>
-        <button
-          type="button"
-          onClick={() => navigate("/tools")}
-          className={`tracking-wide transition-colors ${textHover}`}
-        >
-          API Tools
-        </button>
         <span className={`hidden sm:inline ${divider}`}>•</span>
         <span className="hidden sm:inline font-mono opacity-60 text-[10px]">
           {VERSION}

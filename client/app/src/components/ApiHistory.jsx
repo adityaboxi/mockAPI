@@ -169,7 +169,7 @@ function ApiHistory({ isApiHistoryOpen, projectId: propProjectId }) {
       <div
         className={`
           flex flex-col overflow-hidden transition-all duration-300 ease-in-out
-          ${isApiHistoryOpen ? "w-64" : "w-0"}
+          ${isApiHistoryOpen ? "w-[224px]" : "w-0"}
           ${borderColor}
         `}
       >

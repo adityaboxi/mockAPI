@@ -5,12 +5,10 @@ require('dotenv').config();
 const mongoose = require('mongoose');
 const Redis = require('ioredis');
 const nodemailer = require('nodemailer');
-const { Worker } = require('bullmq');
 
 // ---------- MODELS ---------------
 const ApiCallLog = require('./models/ApiCallLog');
 const BlockedIP = require('./models/BlockedIP');
-const TeamLatency = require('./models/TeamLatency');
 const Project = require('./models/Project');
 const User = require('./models/User');
 
@@ -42,6 +40,10 @@ const redis = new Redis(REDIS_URL, {
   maxRetriesPerRequest: null,
   enableReadyCheck: false,
 });
+const emailRedis = redis.duplicate();
+redis.on('error', (err) => console.error('[worker-logs] ❌ Redis log client error:', err.message));
+emailRedis.on('error', (err) => console.error('[worker-logs] ❌ Redis email client error:', err.message));
+let isShuttingDown = false;
 
 async function waitForRedis() {
   console.log('[worker-logs] ⏳ Waiting for Redis to be ready...');
@@ -144,7 +146,7 @@ async function startApiLogConsumer() {
   console.log('[api-logs] 📡 Starting high-throughput micro-batched log consumer...');
   flushTimer = setInterval(flushLogBatch, FLUSH_INTERVAL_MS);
 
-  while (true) {
+  while (!isShuttingDown) {
     try {
       const result = await redis.blpop(API_QUEUE_KEY, 1);
       if (result) {
@@ -161,6 +163,7 @@ async function startApiLogConsumer() {
         }
       }
     } catch (err) {
+      if (isShuttingDown) break;
       console.error('[api-logs] ❌ Consumer read error:', err.message);
       await new Promise(r => setTimeout(r, 1000));
     }
@@ -228,115 +231,73 @@ async function handleDosAlert(data) {
   }
 }
 
-const emailWorker = new Worker(
-  'bullmq-email-jobs',
-  async (job) => {
+const EMAIL_QUEUE_KEY = 'bullmq:bullmq-email-jobs:wait';
+const EMAIL_DEAD_LETTER_KEY = 'bullmq:bullmq-email-jobs:dead';
+
+async function processEmailAlertJob(data) {
+  if (!data || typeof data !== 'object' || Object.keys(data).length === 0) return;
+
+  const { project_id, ip, is_private } = data;
+  if (project_id && ip && is_private === true) {
+    await handleDosAlert(data);
+    return;
+  }
+
+  if (!data.to) return;
+  console.log(`[email] 📧 Sending general email to: ${data.to}`);
+  try {
+    await transporter.sendMail({
+      from: process.env.SMTP_FROM || '"mockAPI" <no-reply@mockapi.info>',
+      to: data.to,
+      subject: data.subject || 'Notification',
+      text: data.body,
+      html: data.html,
+    });
+    console.log(`[email] ✅ General email sent to ${data.to}`);
+  } catch (mailErr) {
+    console.error(`[email] ❌ Failed to send general email:`, mailErr.message);
+  }
+}
+
+async function startEmailAlertConsumer() {
+  console.log('[email] 📧 Starting DoS & email alert consumer...');
+  while (!isShuttingDown) {
     try {
-      const data = job.data || {};
-      if (!data || Object.keys(data).length === 0) return;
-
-      const { project_id, ip, is_private } = data;
-
-      if (project_id && ip && is_private === true) {
-        await handleDosAlert(data);
-        return;
-      }
-
-      if (!data.to) return;
-      console.log(`[email] 📧 Sending general email to: ${data.to}`);
-      try {
-        await transporter.sendMail({
-          from: process.env.SMTP_FROM || '"mockAPI" <no-reply@mockapi.info>',
-          to: data.to,
-          subject: data.subject || 'Notification',
-          text: data.body,
-          html: data.html,
-        });
-        console.log(`[email] ✅ General email sent to ${data.to}`);
-      } catch (mailErr) {
-        console.error(`[email] ❌ Failed to send general email:`, mailErr.message);
+      const result = await emailRedis.blpop(EMAIL_QUEUE_KEY, 1);
+      if (result) {
+        const [, raw] = result;
+        try {
+          const data = JSON.parse(raw);
+          await processEmailAlertJob(data);
+        } catch (parseErr) {
+          console.error('[email] ❌ Failed to parse email job JSON:', raw);
+          await emailRedis.rpush(EMAIL_DEAD_LETTER_KEY, raw).catch(() => {});
+        }
       }
     } catch (err) {
-      console.error(`[email] ❌ Unhandled error in job ${job.id}:`, err.message);
+      if (isShuttingDown) break;
+      console.error('[email] ❌ Consumer read error:', err.message);
+      await new Promise(r => setTimeout(r, 1000));
     }
-  },
-  {
-    connection: { url: REDIS_URL },
-    prefix: 'bullmq',
-    concurrency: 5,
-    attempts: 2,
-    removeOnComplete: { age: 3600 },
-    removeOnFail: { age: 86400 },
-    lockDuration: 60000,
   }
-);
-
-// ============================================================
-// LATENCY WORKER: Team & User Rolling Averages
-// ============================================================
-const latencyWorker = new Worker(
-  'bullmq-latency-store',
-  async (job) => {
-    const { project_id, username, rtt } = job.data || {};
-    if (!project_id || !username || rtt == null) {
-      return;
-    }
-    try {
-      let teamDoc = await TeamLatency.findOne({ project_id, username });
-      if (!teamDoc) {
-        teamDoc = await TeamLatency.create({ project_id, username, averageRtt: rtt, sampleCount: 1 });
-      } else {
-        const oldAvg = teamDoc.averageRtt || 0;
-        const oldCount = teamDoc.sampleCount || 1;
-        teamDoc.averageRtt = Math.round((oldAvg * oldCount + rtt) / (oldCount + 1));
-        teamDoc.sampleCount = oldCount + 1;
-        await teamDoc.save();
-      }
-
-      const allMembers = await TeamLatency.find({ project_id }).select('averageRtt').lean();
-      const teamAvg = allMembers.length
-        ? Math.round(allMembers.reduce((s, m) => s + m.averageRtt, 0) / allMembers.length)
-        : rtt;
-
-      await redis.set(`team:latency:${project_id}`, String(teamAvg), 'EX', 3600);
-      await redis.set(`user:latency:${project_id}:${username}`, String(rtt), 'EX', 3600);
-    } catch (err) {
-      console.error('[latency] ❌ Error updating latency store:', err.message);
-      throw err;
-    }
-  },
-  {
-    connection: { url: REDIS_URL },
-    prefix: 'bullmq',
-    concurrency: 10,
-    attempts: 3,
-    backoff: { type: 'exponential', delay: 1000 },
-    removeOnComplete: { age: 1800 },
-    removeOnFail: { age: 3600 },
-    lockDuration: 60000,
-  }
-);
-
-emailWorker.on('completed', job => console.log(`[email] ✅ Completed job ${job.id}`));
-emailWorker.on('failed', (job, err) => console.error(`[email] ❌ Failed job ${job.id}:`, err.message));
-latencyWorker.on('completed', job => console.log(`[latency] ✅ Completed latency job ${job.id}`));
-latencyWorker.on('failed', (job, err) => console.error(`[latency] ❌ Failed latency job ${job.id}:`, err.message));
+}
 
 // ============================================================
 // BOOTSTRAP & GRACEFUL SHUTDOWN
 // ============================================================
 waitForRedis().then(() => {
   startApiLogConsumer().catch(err => console.error('[api-logs] ❌ Fatal error:', err));
+  startEmailAlertConsumer().catch(err => console.error('[email] ❌ Fatal error:', err));
 });
 
 async function shutdown() {
+  isShuttingDown = true;
   console.log('[worker-logs] 🔴 Shutting down gracefully...');
   if (flushTimer) clearInterval(flushTimer);
   await flushLogBatch(); // drain buffered logs
 
-  await emailWorker.close().catch(() => {});
-  await latencyWorker.close().catch(() => {});
   await mongoose.disconnect().catch(() => {});
+  await emailRedis.quit().catch(() => {});
   await redis.quit().catch(() => {});
   console.log('[worker-logs] 👋 All workers shut down cleanly');
   process.exit(0);

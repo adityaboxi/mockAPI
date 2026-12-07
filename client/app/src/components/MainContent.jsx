@@ -70,7 +70,6 @@ function MainContent() {
   const [expectedToken, setExpectedToken] = useState('');
   const [expectedApiKey, setExpectedApiKey] = useState('');
   const [isAiLoading, setIsAiLoading] = useState(false);
-  const [currentJobId, setCurrentJobId] = useState(null);
   const [copiedCurl, setCopiedCurl] = useState(false);
 
   // Refs for timers & cleanup
@@ -549,7 +548,6 @@ function MainContent() {
     activeJobIdRef.current = null;
     isAiLoadingRef.current = false;
     setIsAiLoading(false);
-    setCurrentJobId(null);
     localStorage.removeItem('pending_ai_job');
   }, []);
 
@@ -621,7 +619,6 @@ function MainContent() {
         activeJobIdRef.current = jobId;
         isAiLoadingRef.current = true;
         setIsAiLoading(true);
-        setCurrentJobId(jobId);
         pollForResult(jobId, 0);
       } catch {
         localStorage.removeItem('pending_ai_job');
@@ -654,7 +651,6 @@ function MainContent() {
       if (data.jobId) {
         const jobId = data.jobId;
         activeJobIdRef.current = jobId;
-        setCurrentJobId(jobId);
         localStorage.setItem('pending_ai_job', JSON.stringify({ jobId, timestamp: Date.now() }));
         startPollFallback(jobId);
       } else {

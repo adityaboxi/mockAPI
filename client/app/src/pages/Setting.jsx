@@ -1,5 +1,5 @@
 // src/pages/Setting.jsx
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import { useTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
 import { useSubscription } from "../context/SubscriptionContext";
@@ -16,30 +16,9 @@ const Setting = () => {
   const isWhiteTheme = theme === "white";
   const isAuthenticated = user && user.role !== "guest";
   const isSubscribed = user?.subscribe === true;
-  const [isProcessing, setIsProcessing] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   const handleLogin = () => navigate("/login");
-  const handleManageAccountClick = () => navigate("/manageaccount");
-
-  const handleCancelSubscription = async () => {
-    if (isProcessing) return;
-    if (window.confirm("Are you sure you want to cancel your subscription?")) {
-      setIsProcessing(true);
-      try {
-        const res = await unsubscribeUser();
-        if (res.success) {
-          showSuccess("Subscription downgraded to Free Tier.");
-        } else {
-          showError(res.error || "Failed to cancel subscription.");
-        }
-      } catch (err) {
-        showError(err.message || "Failed to cancel subscription.");
-      } finally {
-        setIsProcessing(false);
-      }
-    }
-  };
 
   const handleSignOut = async () => {
     if (isLoggingOut) return;
@@ -149,121 +128,36 @@ const Setting = () => {
           </button>
         </div>
 
-        {/* Account Identity */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={handleManageAccountClick}
-          onKeyDown={(e) => handleCardKeyDown(e, handleManageAccountClick)}
-          className={`
-            p-4 rounded-xl border transition-all duration-200 cursor-pointer group
-            ${cardBg} ${borderColor} ${cardShadow} ${cardHover}
-            flex items-center justify-between gap-4 focus:outline-none focus:ring-2 focus:ring-blue-500
-          `}
-        >
-          <div className="space-y-0.5 select-none min-w-0 flex-1">
-            <h3 className="text-xs font-semibold tracking-wide">Account Identity</h3>
-            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              Manage your account settings, permissions, and active sessions.
-            </p>
-          </div>
-          <div
-            className={`
-              px-3.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-200
-              ${actionBtn} ${actionBtnHover}
-              whitespace-nowrap shrink-0
-            `}
-          >
-            Manage
-          </div>
-        </div>
-
-        {/* Dashboard */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => navigate("/dashboard")}
-          onKeyDown={(e) => handleCardKeyDown(e, () => navigate("/dashboard"))}
-          className={`
-            p-4 rounded-xl border transition-all duration-200 cursor-pointer group
-            ${cardBg} ${borderColor} ${cardShadow} ${cardHover}
-            flex items-center justify-between gap-4 focus:outline-none focus:ring-2 focus:ring-blue-500
-          `}
-        >
-          <div className="space-y-0.5 select-none min-w-0 flex-1">
-            <h3 className="text-xs font-semibold tracking-wide">📊 Dashboard</h3>
-            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              Visualise real‑time API performance, latency trends, and request analytics.
-            </p>
-          </div>
-          <div
-            className={`
-              px-3.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-200
-              ${actionBtn} ${actionBtnHover}
-              whitespace-nowrap shrink-0
-            `}
-          >
-            Open
-          </div>
-        </div>
-
-        {/* Tools */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => navigate("/tools")}
-          onKeyDown={(e) => handleCardKeyDown(e, () => navigate("/tools"))}
-          className={`
-            p-4 rounded-xl border transition-all duration-200 cursor-pointer group
-            ${cardBg} ${borderColor} ${cardShadow} ${cardHover}
-            flex items-center justify-between gap-4 focus:outline-none focus:ring-2 focus:ring-blue-500
-          `}
-        >
-          <div className="space-y-0.5 select-none min-w-0 flex-1">
-            <h3 className="text-xs font-semibold tracking-wide">🛠️ Tools</h3>
-            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              Access import utilities, network diagnostics, and the advanced API builder.
-            </p>
-          </div>
-          <div
-            className={`
-              px-3.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-200
-              ${actionBtn} ${actionBtnHover}
-              whitespace-nowrap shrink-0
-            `}
-          >
-            Launch
-          </div>
-        </div>
-
         {/* ─── 🔑 Change Password ─── */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => navigate("/change-password")}
-          onKeyDown={(e) => handleCardKeyDown(e, () => navigate("/change-password"))}
-          className={`
-            p-4 rounded-xl border transition-all duration-200 cursor-pointer group
-            ${cardBg} ${borderColor} ${cardShadow} ${cardHover}
-            flex items-center justify-between gap-4 focus:outline-none focus:ring-2 focus:ring-blue-500
-          `}
-        >
-          <div className="space-y-0.5 select-none min-w-0 flex-1">
-            <h3 className="text-xs font-semibold tracking-wide">🔑 Change Password</h3>
-            <p className={`text-[11px] leading-relaxed ${mutedText}`}>
-              Update your password by verifying your current credentials.
-            </p>
-          </div>
+        {isAuthenticated && (
           <div
+            role="button"
+            tabIndex={0}
+            onClick={() => navigate("/change-password")}
+            onKeyDown={(e) => handleCardKeyDown(e, () => navigate("/change-password"))}
             className={`
-              px-3.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-200
-              ${actionBtn} ${actionBtnHover}
-              whitespace-nowrap shrink-0
+              p-4 rounded-xl border transition-all duration-200 cursor-pointer group
+              ${cardBg} ${borderColor} ${cardShadow} ${cardHover}
+              flex items-center justify-between gap-4 focus:outline-none focus:ring-2 focus:ring-blue-500
             `}
           >
-            Update
+            <div className="space-y-0.5 select-none min-w-0 flex-1">
+              <h3 className="text-xs font-semibold tracking-wide">🔑 Change Password</h3>
+              <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+                Update your password by verifying your current credentials.
+              </p>
+            </div>
+            <div
+              className={`
+                px-3.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-200
+                ${actionBtn} ${actionBtnHover}
+                whitespace-nowrap shrink-0
+              `}
+            >
+              Update
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Subscription / Session */}
         <div

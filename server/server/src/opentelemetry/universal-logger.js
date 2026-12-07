@@ -42,6 +42,7 @@ async function flushLogs() {
 
 // ---------- 4. START THE TIMER ----------
 flushTimer = setInterval(flushLogs, BATCH_INTERVAL);
+if (typeof flushTimer.unref === 'function') flushTimer.unref();
 
 // ---------- 5. CORE sendLog FUNCTION ----------
 function sendLog(levelOrObject, messageOrExtra, extraData) {
@@ -136,13 +137,16 @@ module.exports = { sendLog };
 
 // ---------- 8. CLEANUP ON EXIT ----------
 function cleanupAndFlush() {
-  if (flushTimer) clearInterval(flushTimer);
+  if (flushTimer) {
+    clearInterval(flushTimer);
+    flushTimer = null;
+  }
   flushLogs().catch(() => {});
 }
 
 process.on('beforeExit', cleanupAndFlush);
-process.on('SIGTERM', () => { cleanupAndFlush(); process.exit(0); });
-process.on('SIGINT', () => { cleanupAndFlush(); process.exit(0); });
+process.on('SIGTERM', cleanupAndFlush);
+process.on('SIGINT', cleanupAndFlush);
 
 if (!IS_PRODUCTION) {
   originalLog(`[OpenTelemetry] ✅ Universal logger initialized for ${CONTAINER_NAME}`);
